@@ -290,11 +290,11 @@ Phase 0 proves the three risky connections work before any pipeline code exists:
 
 **Done when**
 
-- [ ] `assistant whoami` prints your display name and address from Graph.
-- [ ] `assistant llm-check` returns valid JSON for all five schemas on synthetic input, 20 runs each, with zero failures.
-- [ ] A test proves the Graph client refuses `sendMail`, `send`, `delete`, `move` and `forward` paths.
+- [x] `assistant whoami` prints your display name and address from Graph.
+- [x] `assistant llm-check` returns valid JSON for all five schemas on synthetic input, 20 runs each, with zero failures.
+- [x] A test proves the Graph client refuses `sendMail`, `send`, `delete`, `move` and `forward` paths.
 - [ ] `nvidia-smi` shows the model fully on the GPU, with VRAM use recorded in the README.
-- [ ] Tokens per second for a 2,000-token prompt are recorded in the README.
+- [x] Tokens per second for a 2,000-token prompt are recorded in the README.
 
 ## Phase 1: read-only sync and triage
 

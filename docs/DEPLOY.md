@@ -139,15 +139,24 @@ uv run assistant llm-check --bench
 It must end with `PASS: 20 runs per stage`. The bench lines give prompt-processing and
 generation tok/s for a prompt of about 2,000 tokens.
 
-**GPU placement.** While the server is running:
+**GPU placement.** On Linux, while the server is running:
 
 ```sh
-nvidia-smi
 nvidia-smi --query-compute-apps=process_name,used_memory --format=csv
 ```
 
-`llama-server` should hold roughly 7–8 GB (an estimate: weights plus KV cache and buffers),
-with everything on the GPU.
+On Windows, `nvidia-smi` shows `[N/A]` for per-process memory: the display driver model
+(WDDM) doesn't report it. Use one of these instead:
+
+- **Task Manager:** Details tab, right-click a column header, *Select columns*, tick
+  *Dedicated GPU memory*. Read the value for `llama-server.exe`.
+- **Before and after:** with the server stopped, then running, run
+  `nvidia-smi --query-gpu=memory.used,memory.total --format=csv`. The difference is
+  llama-server's share.
+
+`llama-server` should hold roughly 7–8 GB (an estimate: weights plus KV cache and buffers).
+With `-ngl 99` and the weights only 5.3 GiB, a figure in that range means everything is on the
+GPU.
 
 **Speed.** Check the `median ms` column against the plan's target: a median of 10 seconds or
 less per message. Reasoning tokens count toward it.
