@@ -1,2 +1,111 @@
 # larry-email-assist
-Email Assistant for Larry using a local LLM.
+
+Email assistant for Larry, built on a local LLM. It watches one Microsoft 365 mailbox, turns
+incoming asks into a to-do list, and drafts replies for review. All inference runs on a local
+`llama-server`, so no mail content reaches a cloud model. The build plan and source of truth is
+[docs/PLAN.md](docs/PLAN.md).
+
+**Status:** Phase 0 (scaffold, sign-in, Graph allow-list, model smoke test).
+
+## Safety properties
+
+- The token never carries `Mail.Send`, so it cannot send mail whatever the code does.
+- Every Graph request passes a method + path allow-list before a token is fetched
+  (`src/assistant/graph/allowlist.py`). The only writes allowed are createReply,
+  createReplyAll, PATCH on a draft this tool created, and To Do task create and update.
+  send, sendMail, reply, replyAll, forward, move, copy, DELETE and `$batch` are refused.
+- The LLM client only talks to a loopback URL. Mail content goes only in the user turn,
+  JSON-encoded inside nonce-tagged `DATA` markers. It never goes in a system prompt.
+- `data/` (database, token cache, logs), `models/` and `.env` are git-ignored.
+
+## Setup
+
+Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
+
+```sh
+uv sync                          # Windows / macOS
+uv sync --extra linux-keyring    # Linux: encrypted token cache through libsecret (needs gnome-keyring)
+cp .env.example .env             # then fill in tenant id, client id, your name / address / role
+```
+
+### Entra app registration
+
+Single-tenant public client, redirect URI `http://localhost` (Mobile and desktop platform).
+Phase 0 delegated scopes: `User.Read` and `offline_access`. Do not pass `offline_access` in
+code, because MSAL adds it and raises an error on reserved scopes. If you want `--device-code`
+sign-in, also turn on **Allow public client flows**. Some tenants block device-code sign-in
+with Conditional Access.
+
+### llama-server
+
+```sh
+llama-server -m models/<model>.gguf --host 127.0.0.1 --port 8080 -ngl 99 -c 16384 -np 1 --jinja
+```
+
+Checked against `llama-server --help` (build b13019): every flag exists. The default port is
+9931, so `--port 8080` must stay explicit. `--jinja` is on by default. Without `-np 1` the slot
+count is automatic.
+
+**Reasoning models.** Thinking is returned in `reasoning_content`, and the JSON grammar is only
+applied after it ends. A thinking model can therefore use the whole `max_tokens` budget and
+return empty content. `llm-check` reports this as
+`finish_reason=length: reasoning used the whole token budget`. Fix it per model with
+`ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS`:
+
+| Model family | Setting |
+| --- | --- |
+| Gemma 4 | `{"enable_thinking": false}` (verified). The model card says thinking is off by default, but llama-server's template turns it on. |
+| Qwen3.5 | `{"enable_thinking": false}` (verified) |
+| gpt-oss | `{"reasoning_effort": "low"}`, plus `ASSISTANT_LLM_EXTRA_MAX_TOKENS=1024` (not yet verified) |
+
+You can also start the server with `--reasoning off` or `--reasoning-budget N` (from `--help`).
+
+## Commands
+
+```sh
+uv run assistant whoami                  # browser sign-in on first run, then prints name <address>
+uv run assistant whoami --device-code    # device-code sign-in instead
+uv run assistant llm-check               # 20 runs x 5 stage schemas on synthetic input
+uv run assistant llm-check --bench       # also prompt / generation tokens per second (~2,000-token prompt)
+uv run assistant llm-check --bench-only --bench-tokens 2000 --bench-runs 3
+```
+
+`llm-check` runs as a synthetic identity on invented messages. It turns off the client's retry,
+so any first-attempt failure counts. Its 20 runs cycle through five different inputs per stage
+(one of them a prompt-injection attempt), at each stage's real temperature. It exits non-zero
+on any failure. Calls are recorded in `llm_calls` unless you pass `--no-record`.
+
+## Development
+
+```sh
+uv run pytest
+uv run ruff check
+uv run ruff format --check
+```
+
+Tests use only the synthetic fixtures in `tests/fixtures/` and mocked HTTP (respx). Nothing in
+the test suite reads `data/`.
+
+## Hardware results
+
+Production target: RTX 2000 Ada, 16 GB VRAM, context 16,384, one slot.
+Fill in from `nvidia-smi` while `llama-server` is running, and from `assistant llm-check --bench`.
+
+### Production (RTX 2000 Ada 16 GB): to be recorded
+
+| Model / quant | Fully on GPU (`nvidia-smi`) | VRAM used | Prompt tok/s (2,000-token prompt) | Generation tok/s | `llm-check` 5x20 |
+| --- | --- | --- | --- | --- | --- |
+| Gemma 4 26B-A4B it QAT Q4_0 (`google/gemma-4-26B-A4B-it-qat-q4_0-gguf`, 14.44 GB) | | | | | |
+
+### Development only (RTX 3090 24 GB): does not count for Phase 0
+
+Measured on 2026-12-05 with llama-server b13019, `-ngl 99 -c 16384 -np 1 --jinja`, and
+`ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS={"enable_thinking": false}`.
+
+| Model / quant | Fully on GPU | llama-server VRAM | Prompt tok/s (2,058-token prompt) | Generation tok/s (256 tokens) | `llm-check` 5x20 |
+| --- | --- | --- | --- | --- | --- |
+| Gemma 4 26B-A4B it QAT Q4_0 | yes (weights 13,771 MiB, all in VRAM) | 14,834–14,862 MiB | 2,745 | 66.3 | 100/100 first attempt, median 0.9–1.8 s per call |
+
+The VRAM figure is for the llama-server process alone. On a 16 GB card (16,380 MiB) it leaves
+about 1.5 GB of headroom, assuming nothing else is using the GPU. Confirm on the RTX 2000 Ada,
+which is also much slower than a 3090, so expect lower tok/s there.

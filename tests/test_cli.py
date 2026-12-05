@@ -1,0 +1,171 @@
+"""CLI commands, the llm-check runner and configuration."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import respx
+from typer.testing import CliRunner
+
+from assistant import cli
+from assistant.config import Settings
+from assistant.db.store import Store
+from assistant.graph.auth import Authenticator
+from assistant.llm.smoke import SMOKE_INPUTS
+from tests.conftest import load_fixture
+
+BASE = "http://127.0.0.1:8080"
+runner = CliRunner()
+
+VALID_OUTPUT: dict[str, dict[str, Any]] = {
+    "triage": {"category": "needs_reply", "addressed_to_me": True, "reason": "Asks for figures."},
+    "extract": {"tasks": []},
+    "resolve": {"resolved": "yes", "note": "Answered."},
+    "plan_research": {"queries": [{"entity": "file", "text": "onboarding guide"}]},
+    "draft": {
+        "body": "Hi Alex, [CONFIRM: figures].",
+        "open_questions": ["figures"],
+        "sources_used": [],
+    },
+}
+
+
+def chat_reply(request: httpx.Request) -> httpx.Response:
+    stage = json.loads(request.content)["response_format"]["json_schema"]["name"]
+    body = load_fixture("llm_chat_triage_ok.json")
+    body["choices"][0]["message"]["content"] = json.dumps(VALID_OUTPUT[stage])
+    return httpx.Response(200, json=body)
+
+
+# -- llm-check -------------------------------------------------------------------------------
+
+
+@respx.mock
+def test_llm_check_passes_and_records(tmp_path: Path) -> None:
+    respx.get(f"{BASE}/health").mock(return_value=httpx.Response(200, json={"status": "ok"}))
+    route = respx.post(f"{BASE}/v1/chat/completions").mock(side_effect=chat_reply)
+    result = runner.invoke(cli.app, ["llm-check", "--runs", "20"])
+    assert result.exit_code == 0, result.output
+    assert "PASS" in result.output
+    for stage in VALID_OUTPUT:
+        assert re.search(rf"^{stage}\s+20/20\s+0\b", result.output, re.M), stage
+    assert route.call_count == 100
+
+    store = Store.open(tmp_path / "data" / "assistant.db")
+    assert len(store.recent_llm_calls(limit=500)) == 100
+    store.close()
+
+
+@respx.mock
+def test_llm_check_cycles_inputs_and_disables_retry() -> None:
+    respx.get(f"{BASE}/health").mock(return_value=httpx.Response(200))
+    seen: list[str] = []
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        user = json.loads(request.content)["messages"][1]["content"]
+        seen.append(re.search(r'"message_id": "([^"]+)"', user).group(1))
+        body = load_fixture("llm_chat_triage_ok.json")
+        body["choices"][0]["message"]["content"] = "not json"  # every attempt fails
+        return httpx.Response(200, json=body)
+
+    respx.post(f"{BASE}/v1/chat/completions").mock(side_effect=reply)
+    result = runner.invoke(
+        cli.app, ["llm-check", "--runs", "10", "--stage", "triage", "--no-record"]
+    )
+    assert result.exit_code == 1
+    assert "FAIL" in result.output
+    assert re.search(r"^triage\s+0/10\s+10\b", result.output, re.M)
+    assert len(seen) == 10  # one call per run: no retries
+    assert len(set(seen)) == len(SMOKE_INPUTS["triage"])
+
+
+@respx.mock
+def test_llm_check_server_down_exits_2() -> None:
+    respx.get(f"{BASE}/health").mock(side_effect=httpx.ConnectError("refused"))
+    result = runner.invoke(cli.app, ["llm-check", "--no-record"])
+    assert result.exit_code == 2
+
+
+def test_llm_check_unknown_stage() -> None:
+    result = runner.invoke(cli.app, ["llm-check", "--stage", "summarise", "--no-record"])
+    assert result.exit_code == 2
+
+
+@respx.mock
+def test_llm_check_bench_reports_tokens_per_second() -> None:
+    respx.get(f"{BASE}/health").mock(return_value=httpx.Response(200))
+
+    def tokenize(request: httpx.Request) -> httpx.Response:
+        content = json.loads(request.content)["content"]
+        return httpx.Response(200, json={"tokens": list(range(len(content) // 4))})
+
+    respx.post(f"{BASE}/tokenize").mock(side_effect=tokenize)
+    route = respx.post(f"{BASE}/v1/chat/completions").mock(
+        return_value=httpx.Response(200, json=load_fixture("llm_chat_triage_ok.json"))
+    )
+    result = runner.invoke(
+        cli.app, ["llm-check", "--bench-only", "--bench-runs", "2", "--no-record"]
+    )
+    assert result.exit_code == 0, result.output
+    assert "1491.9 tok/s" in result.output
+    assert "25.0 tok/s" in result.output
+    sent = json.loads(route.calls.last.request.content)["messages"][0]["content"]
+    assert len(sent) // 4 >= 2000  # sized to at least the 2,000-token target
+
+
+# -- whoami ----------------------------------------------------------------------------------
+
+
+@respx.mock
+def test_whoami_prints_name_and_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ASSISTANT_TENANT_ID", "11111111-1111-1111-1111-111111111111")
+    monkeypatch.setenv("ASSISTANT_CLIENT_ID", "22222222-2222-2222-2222-222222222222")
+    monkeypatch.setattr(cli, "build_token_cache", lambda path, allow_plaintext: None)
+    monkeypatch.setattr(Authenticator, "token", lambda self, **kw: "synthetic-token")
+    monkeypatch.setattr(Authenticator, "token_silent", lambda self: "synthetic-token")
+    monkeypatch.setattr(
+        Authenticator, "__init__", lambda self, tenant_id, client_id, token_cache=None: None
+    )
+    respx.get("https://graph.microsoft.com/v1.0/me").mock(
+        return_value=httpx.Response(200, json=load_fixture("graph_me.json"))
+    )
+    result = runner.invoke(cli.app, ["whoami"])
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "Jordan Sample <jordan.sample@example.com>"
+
+
+def test_whoami_without_app_registration_explains() -> None:
+    result = runner.invoke(cli.app, ["whoami"])
+    assert result.exit_code == 1
+    assert "ASSISTANT_TENANT_ID" in result.output
+
+
+# -- config ----------------------------------------------------------------------------------
+
+
+def test_settings_defaults_and_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Settings()
+    assert s.llm_base_url == "http://127.0.0.1:8080"
+    assert s.poll_interval_s == 120
+    assert s.allow_plaintext_token_cache is False
+    monkeypatch.setenv("ASSISTANT_LLM_BASE_URL", "http://localhost:8080/")
+    assert Settings().llm_base_url == "http://localhost:8080"
+    monkeypatch.setenv("ASSISTANT_LLM_BASE_URL", "http://192.168.1.20:8080")
+    with pytest.raises(ValueError, match="loopback"):
+        Settings()
+
+
+def test_chat_template_kwargs_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS", '{"enable_thinking": false}')
+    assert Settings().llm_chat_template_kwargs == {"enable_thinking": False}
+
+
+def test_non_loopback_llm_url_is_a_config_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ASSISTANT_LLM_BASE_URL", "https://api.example.com")
+    result = runner.invoke(cli.app, ["llm-check", "--no-record"])
+    assert result.exit_code == 2

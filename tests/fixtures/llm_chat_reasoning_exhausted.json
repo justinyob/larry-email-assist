@@ -1,0 +1,13 @@
+{
+  "choices": [
+    {
+      "finish_reason": "length",
+      "index": 0,
+      "message": {"role": "assistant", "content": "", "reasoning_content": "Thinking Process: 1. Analyze the request..."}
+    }
+  ],
+  "model": "/opt/models/synthetic-model-Q4_K_M.gguf",
+  "object": "chat.completion",
+  "usage": {"completion_tokens": 512, "prompt_tokens": 47, "total_tokens": 559},
+  "timings": {"cache_n": 0, "prompt_n": 47, "prompt_per_second": 140.3, "predicted_n": 512, "predicted_per_second": 24.5}
+}
