@@ -13,7 +13,7 @@ import respx
 from typer.testing import CliRunner
 
 from assistant import cli
-from assistant.config import Settings
+from assistant.config import Settings, find_unknown_settings
 from assistant.db.store import Store
 from assistant.graph.auth import Authenticator
 from assistant.llm.smoke import SMOKE_INPUTS
@@ -203,3 +203,62 @@ def test_bad_chat_template_kwargs_explains(tmp_path: Path, line: str, hint: str)
     result = runner.invoke(cli.app, ["llm-check", "--no-record"])
     assert result.exit_code == 2
     assert hint in result.output
+
+
+# -- unknown-setting warnings ----------------------------------------------------------------
+
+
+def test_unknown_dotenv_key_is_reported_with_suggestion(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text(
+        'ASSISTANT_LLM_CHAT_TEMPLATE_KWARG={"enable_thinking": false}\n'
+        "ASSISTANT_TENANT_ID=t\n"
+        "assistant_client_id=c\n"  # lower case is accepted by the loader, so not unknown
+        "LLAMA_MODEL_PATH=models/x.gguf\n"  # informational key from .env.example
+        "ASISTANT_DATA_DIR=data\n",  # typo in the prefix
+        encoding="utf-8",
+    )
+    unknown = find_unknown_settings(environ={})
+    assert [(u.key, u.source) for u in unknown] == [
+        ("ASISTANT_DATA_DIR", ".env"),
+        ("ASSISTANT_LLM_CHAT_TEMPLATE_KWARG", ".env"),
+    ]
+    by_key = {u.key: u.suggestion for u in unknown}
+    assert by_key["ASSISTANT_LLM_CHAT_TEMPLATE_KWARG"] == "ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS"
+    assert by_key["ASISTANT_DATA_DIR"] == "ASSISTANT_DATA_DIR"
+
+
+def test_unknown_environment_variable_is_reported() -> None:
+    unknown = find_unknown_settings(
+        environ={"ASSISTANT_LLM_EXTRA_TOKENS": "1024", "ASSISTANT_DATA_DIR": "d", "PATH": "/bin"}
+    )
+    assert [(u.key, u.source, u.suggestion) for u in unknown] == [
+        ("ASSISTANT_LLM_EXTRA_TOKENS", "environment", "ASSISTANT_LLM_EXTRA_MAX_TOKENS")
+    ]
+
+
+def test_every_env_example_key_is_known() -> None:
+    example = Path(__file__).resolve().parents[1] / ".env.example"
+    assert find_unknown_settings(env_file=example, environ={}) == []
+
+
+def test_cli_warns_and_llm_check_shows_options(tmp_path: Path) -> None:
+    (tmp_path / ".env").write_text(
+        'ASSISTANT_LLM_CHAT_TEMPLATE_KWARG={"enable_thinking": false}\n', encoding="utf-8"
+    )
+    with respx.mock:
+        respx.get(f"{BASE}/health").mock(side_effect=httpx.ConnectError("refused"))
+        result = runner.invoke(cli.app, ["llm-check", "--no-record"])
+    assert "Warning: ASSISTANT_LLM_CHAT_TEMPLATE_KWARG (in .env) is not a known setting" in (
+        result.output
+    )
+    assert "Did you mean ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS?" in result.output
+    assert "chat_template_kwargs: (none); extra max tokens: 0" in result.output
+
+
+def test_llm_check_shows_configured_options(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS", '{"enable_thinking": false}')
+    with respx.mock:
+        respx.get(f"{BASE}/health").mock(side_effect=httpx.ConnectError("refused"))
+        result = runner.invoke(cli.app, ["llm-check", "--no-record"])
+    assert 'chat_template_kwargs: {"enable_thinking": false}; extra max tokens: 0' in result.output
+    assert "Warning" not in result.output

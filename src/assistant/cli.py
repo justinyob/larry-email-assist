@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Annotated
 
 import typer
 
-from assistant.config import ConfigError, Settings, load_settings
+from assistant.config import ConfigError, Settings, find_unknown_settings, load_settings
 from assistant.db.store import Store
 from assistant.graph.auth import Authenticator, AuthError, build_token_cache
 from assistant.graph.client import GraphClient, GraphError, get_me
@@ -34,6 +35,14 @@ def main(
 
 
 def _settings() -> Settings:
+    for unknown in find_unknown_settings():
+        hint = f" Did you mean {unknown.suggestion}?" if unknown.suggestion else ""
+        typer.secho(
+            f"Warning: {unknown.key} (in {unknown.source}) is not a known setting and is "
+            f"ignored.{hint}",
+            fg="yellow",
+            err=True,
+        )
     try:
         return load_settings()
     except ValueError as exc:
@@ -136,6 +145,11 @@ def llm_check(
         timeout_s=settings.llm_timeout_s,
         chat_template_kwargs=settings.llm_chat_template_kwargs,
         extra_max_tokens=settings.llm_extra_max_tokens,
+    )
+    kwargs = settings.llm_chat_template_kwargs
+    typer.echo(
+        f"chat_template_kwargs: {json.dumps(kwargs) if kwargs else '(none)'}; "
+        f"extra max tokens: {settings.llm_extra_max_tokens}"
     )
     try:
         client.ensure_healthy()

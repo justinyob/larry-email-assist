@@ -43,6 +43,7 @@ dependencies = [
     { name = "msal-extensions" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
+    { name = "python-dotenv" },
     { name = "typer" },
 ]
 
@@ -66,6 +67,7 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.9" },
     { name = "pydantic-settings", specifier = ">=2.6" },
     { name = "pygobject", marker = "extra == 'linux-keyring'", specifier = ">=3.50" },
+    { name = "python-dotenv", specifier = ">=1.0" },
     { name = "typer", specifier = ">=0.15" },
 ]
 provides-extras = ["linux-keyring"]

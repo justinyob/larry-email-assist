@@ -5,13 +5,18 @@ Every setting has the prefix ``ASSISTANT_``; see `.env.example`.
 
 from __future__ import annotations
 
+import difflib
 import ipaddress
 import json
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
+from dotenv import dotenv_values
 from pydantic import BaseModel, Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
@@ -138,3 +143,48 @@ class Settings(BaseSettings):
 
 def load_settings() -> Settings:
     return Settings()
+
+
+ENV_PREFIX = "ASSISTANT_"
+# Keys that may appear in .env without being assistant settings (see .env.example).
+DOTENV_INFORMATIONAL_KEYS = frozenset({"LLAMA_MODEL_PATH"})
+
+
+@dataclass(frozen=True, slots=True)
+class UnknownSetting:
+    key: str
+    source: str  # ".env" or "environment"
+    suggestion: str | None
+
+
+def known_setting_keys() -> frozenset[str]:
+    return frozenset(f"{ENV_PREFIX}{name}".upper() for name in Settings.model_fields)
+
+
+def find_unknown_settings(
+    env_file: Path = Path(".env"), environ: Mapping[str, str] | None = None
+) -> list[UnknownSetting]:
+    """Keys that look like settings but match none, so they would be silently ignored.
+
+    Checks every key in `env_file`, and every ASSISTANT_* environment variable. Matching is
+    case-insensitive, like the settings loader.
+    """
+    known = known_setting_keys()
+    environ = os.environ if environ is None else environ
+    found: list[UnknownSetting] = []
+
+    def check(key: str, source: str) -> None:
+        upper = key.upper()
+        if upper in known:
+            return
+        match = difflib.get_close_matches(upper, sorted(known), n=1, cutoff=0.75)
+        found.append(UnknownSetting(key, source, match[0] if match else None))
+
+    if env_file.is_file():
+        for key in dotenv_values(env_file):
+            if key.upper() not in DOTENV_INFORMATIONAL_KEYS:
+                check(key, ".env")
+    for key in environ:
+        if key.upper().startswith(ENV_PREFIX):
+            check(key, "environment")
+    return sorted(found, key=lambda u: (u.source, u.key))
