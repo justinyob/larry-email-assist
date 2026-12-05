@@ -532,8 +532,8 @@ Inbound mail is attacker-controlled text, so safety rests on what the code is ab
 
 Seven choices are still open. The first two block Phase 0.
 
-- [ ] Graph approval from IT, or the Outlook COM fallback.
-- [ ] Operating system of the work machine, which decides the service wrapper and whether COM is available.
+- [x] Graph approval from IT, or the Outlook COM fallback. **Decided 2026-12-05: Graph. IT approved the app registration and the scopes in the access table above.**
+- [x] Operating system of the work machine, which decides the service wrapper and whether COM is available. **Decided 2026-12-05: Windows (Task Scheduler for the Phase 5 service).**
 - [ ] Reply or reply-all as the default for drafts.
 - [ ] Backfill window for the first sync. Default is 14 days.
 - [ ] Tasks mirrored to Microsoft To Do, or kept local only.
