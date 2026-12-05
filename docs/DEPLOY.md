@@ -73,21 +73,31 @@ Windows: `Copy-Item .env.example .env`. Linux: `cp .env.example .env`. Then edit
 | `ASSISTANT_TENANT_ID` | Directory (tenant) ID from step 2 |
 | `ASSISTANT_CLIENT_ID` | Application (client) ID from step 2 |
 | `ASSISTANT_USER_NAME`, `_EMAIL`, `_ROLE` | Your name, address and role (go only into the fixed system prompt) |
-| `ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS` | Keep `{"enable_thinking": false}` for Gemma 4 |
+| `ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS` | Keep `{"reasoning_effort": "low"}` for gpt-oss |
+| `ASSISTANT_LLM_EXTRA_MAX_TOKENS` | Keep `1024` for gpt-oss |
 
 Leave the other settings at their defaults.
 
+**The two gpt-oss settings are not verified yet.** gpt-oss always reasons before answering.
+Reasoning can be turned down but not off, and every call needs token headroom for it.
+`llm-check` in step 6 shows whether these values are enough. If not, see Troubleshooting.
+
 ## 5. Download the model and start llama-server
 
+The model is **gpt-oss-20b** (MXFP4), the plan's first candidate. Gemma 4 26B-A4B
+(14.44 GB) failed to load on the RTX 2000 at 8K context with a quantized KV cache, so it was
+dropped.
+
 ```sh
-hf download google/gemma-4-26B-A4B-it-qat-q4_0-gguf gemma-4-26B_q4_0-it.gguf --local-dir models/gemma-4-26B-A4B-it-qat
+hf download ggml-org/gpt-oss-20b-GGUF gpt-oss-20b-MXFP4.gguf --local-dir models/gpt-oss-20b
 ```
 
-That's 14.44 GB, Apache 2.0, and not gated. The vision projector file in the same repo is not
-needed.
+That's 12.11 GB, Apache 2.0, not gated, and the official build from the llama.cpp
+maintainers. The `eagle3-*` files in the same repo are draft models for speculative decoding
+and aren't needed.
 
 ```sh
-llama-server -m models/gemma-4-26B-A4B-it-qat/gemma-4-26B_q4_0-it.gguf --host 127.0.0.1 --port 8080 -ngl 99 -c 16384 -np 1 --jinja
+llama-server -m models/gpt-oss-20b/gpt-oss-20b-MXFP4.gguf --host 127.0.0.1 --port 8080 -ngl 99 -c 16384 -np 1 --jinja
 ```
 
 - Keep `--port 8080`. The default port on recent builds is 9931.
@@ -95,13 +105,21 @@ llama-server -m models/gemma-4-26B-A4B-it-qat/gemma-4-26B_q4_0-it.gguf --host 12
 - Wait for `listening on http://127.0.0.1:8080`. Then `curl http://127.0.0.1:8080/health`
   should return `{"status":"ok"}`. While the model is still loading it returns 503.
 
-**VRAM is tight.** On a 3090 this server used 14.8 GB. A 16 GB card has about 16.0 GiB usable,
-and anything else on the GPU takes from that, such as the Windows desktop if this card drives a
-display. If loading fails or layers spill to the CPU:
+**VRAM.** The weights are 11.3 GiB, so the full 16K context should fit on a 16 GB card
+(about 16.0 GiB usable). This hasn't been measured yet. Anything else on the GPU takes from
+that, such as the Windows desktop if this card drives a display. If loading fails or layers
+spill to the CPU:
 
-1. Lower the context: `-c 12288`, then `-c 8192`. This is the biggest saving.
-2. Quantize the KV cache: add `-ctk q8_0 -ctv q8_0` (check the flags with `llama-server --help`).
-3. If the model still doesn't fit, try the smaller candidate from PLAN.md.
+1. Free the GPU: move the display to integrated graphics and close other GPU programs.
+2. Lower the batch size: add `-ub 256`. This shrinks the compute buffers.
+3. Lower the context: `-c 12288`. The plan assumes 16K, so record any change in the README.
+4. If it still doesn't fit, try the smaller candidate from PLAN.md, Qwen3.5-9B (about 6 GB).
+   It needs `ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS={"enable_thinking": false}` and
+   `ASSISTANT_LLM_EXTRA_MAX_TOKENS=0`.
+
+Leave `-ctk`/`-ctv` (quantized KV cache) out at first. A quantized V cache needs flash
+attention, and Gemma failed to load with it set; the exact cause wasn't confirmed. At 16K the
+KV cache is small anyway.
 
 ## 6. Run the Phase 0 checks
 
@@ -115,7 +133,9 @@ uv run assistant whoami                  # prints: Your Name <you@company.com>
 uv run assistant whoami --device-code    # if the browser flow can't be used
 ```
 
-**Schema check and throughput.** This takes about 2 minutes on a 3090. It will be slower here.
+**Schema check and throughput.** This makes 100 model calls, then 3 benchmark runs. It took
+2 minutes for Gemma on the dev 3090. Expect longer with gpt-oss on this card, because every call
+also generates reasoning tokens.
 
 ```sh
 uv run assistant llm-check --bench
@@ -131,7 +151,11 @@ nvidia-smi
 nvidia-smi --query-compute-apps=process_name,used_memory --format=csv
 ```
 
-`llama-server` should hold about 14–15 GB, and total memory used must stay below 16 GB.
+`llama-server` should hold roughly 12–13 GB (an estimate: weights plus KV cache and buffers).
+Total memory used must stay below 16 GB.
+
+**Speed.** Check the `median ms` column against the plan's target: a median of 10 seconds or
+less per message. Reasoning tokens count toward it.
 
 ## 7. Record results
 
@@ -149,7 +173,11 @@ commit `.env` or anything under `data/`.
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `finish_reason=length: reasoning used the whole token budget` | Thinking is on. Set `ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS={"enable_thinking": false}` in `.env`. |
+| `finish_reason=length: reasoning used the whole token budget` | gpt-oss: raise `ASSISTANT_LLM_EXTRA_MAX_TOKENS` to `2048`. If that doesn't help, add `--reasoning-effort low` to the llama-server command. Gemma 4 or Qwen3.5: set `ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS={"enable_thinking": false}`. |
+| `finish_reason=length: output truncated` | Raise `ASSISTANT_LLM_EXTRA_MAX_TOKENS`. |
+| Model fails to load: `unknown model architecture` | llama.cpp build is too old for the model. Update it. |
+| Model fails to load: `out of memory` or `failed to allocate CUDA0 buffer` | Not enough VRAM. Work through the VRAM list in step 5. |
+| Model fails to load: `CUDA driver version is insufficient` | Update the NVIDIA driver, or use the llama.cpp release built for your CUDA version. |
 | `llama-server ... is not ready (/health)` | Server not started, still loading, or not on port 8080. |
 | `Encrypted token cache is unavailable` | Linux without PyGObject or keyring: see step 3. |
 | `Missing setting(s): ASSISTANT_TENANT_ID` | `.env` not filled in, or the command was run from another directory. |
