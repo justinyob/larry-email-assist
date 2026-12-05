@@ -169,3 +169,37 @@ def test_non_loopback_llm_url_is_a_config_error(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("ASSISTANT_LLM_BASE_URL", "https://api.example.com")
     result = runner.invoke(cli.app, ["llm-check", "--no-record"])
     assert result.exit_code == 2
+
+
+# The working directory is tmp_path (see conftest), so these .env files are synthetic and local.
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ('{"reasoning_effort": "low"}', {"reasoning_effort": "low"}),
+        ("'{\"enable_thinking\": false}'", {"enable_thinking": False}),
+        ('{"reasoning_effort": "low"}  # gpt-oss', {"reasoning_effort": "low"}),
+        ("", {}),
+        ("{}", {}),
+    ],
+)
+def test_chat_template_kwargs_from_dotenv(tmp_path: Path, line: str, expected: dict) -> None:
+    (tmp_path / ".env").write_text(f"ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS={line}\n", encoding="utf-8")
+    assert Settings().llm_chat_template_kwargs == expected
+
+
+@pytest.mark.parametrize(
+    ("line", "hint"),
+    [
+        ("{“reasoning_effort”: “low”}", "curly quotes"),
+        ("{'reasoning_effort': 'low'}", "single quotes"),
+        ('["low"]', "JSON object"),
+        ("reasoning_effort=low", "JSON object"),
+    ],
+)
+def test_bad_chat_template_kwargs_explains(tmp_path: Path, line: str, hint: str) -> None:
+    (tmp_path / ".env").write_text(f"ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS={line}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=hint):
+        Settings()
+    result = runner.invoke(cli.app, ["llm-check", "--no-record"])
+    assert result.exit_code == 2
+    assert hint in result.output

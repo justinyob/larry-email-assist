@@ -6,13 +6,14 @@ Every setting has the prefix ``ASSISTANT_``; see `.env.example`.
 from __future__ import annotations
 
 import ipaddress
+import json
 from functools import cached_property
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class ConfigError(Exception):
@@ -67,7 +68,8 @@ class Settings(BaseSettings):
     # Sent as `chat_template_kwargs` on every request, as JSON, e.g. {"enable_thinking": false}
     # for Qwen3.5 or {"reasoning_effort": "low"} for gpt-oss. Reasoning models otherwise can
     # spend the whole token budget thinking and return no JSON.
-    llm_chat_template_kwargs: dict[str, Any] = Field(default_factory=dict)
+    # NoDecode: parsed by _parse_template_kwargs below, so a bad value gets a clear message.
+    llm_chat_template_kwargs: Annotated[dict[str, Any], NoDecode] = Field(default_factory=dict)
     # Added to every stage's max_tokens, as headroom for models that always reason.
     llm_extra_max_tokens: int = Field(default=0, ge=0)
 
@@ -79,6 +81,30 @@ class Settings(BaseSettings):
         if not is_loopback_url(value):
             raise ValueError(f"llm_base_url must be a loopback http(s) URL, got {value!r}")
         return value.rstrip("/")
+
+    @field_validator("llm_chat_template_kwargs", mode="before")
+    @classmethod
+    def _parse_template_kwargs(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        text = value.strip()
+        if not text:
+            return {}
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            hint = ""
+            if any(ch in text for ch in "\u201c\u201d\u2018\u2019"):
+                hint = ' It contains curly quotes; retype them as plain double quotes (").'
+            elif "'" in text:
+                hint = ' JSON needs double quotes ("), not single quotes.'
+            raise ValueError(
+                "ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS must be a JSON object, e.g. "
+                '{"reasoning_effort": "low"}.' + hint
+            ) from None
+        if not isinstance(parsed, dict):
+            raise ValueError("ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS must be a JSON object ({...})")
+        return parsed
 
     @cached_property
     def db_path(self) -> Path:
