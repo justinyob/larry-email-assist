@@ -20,6 +20,9 @@ incoming asks into a to-do list, and drafts replies for review. All inference ru
 
 ## Setup
 
+Deploying to the work machine: see **[docs/DEPLOY.md](docs/DEPLOY.md)** (full steps, VRAM tuning,
+troubleshooting). The summary below is for development.
+
 Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
 
 ```sh
