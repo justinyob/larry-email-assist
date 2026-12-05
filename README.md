@@ -98,13 +98,13 @@ Fill in from `nvidia-smi` while `llama-server` is running, and from `assistant l
 
 | Model / quant | Fully on GPU (`nvidia-smi`) | VRAM used | Prompt tok/s (2,000-token prompt) | Generation tok/s | `llm-check` 5x20 |
 | --- | --- | --- | --- | --- | --- |
-| Qwen3.5-9B Q4_K_M (`unsloth/Qwen3.5-9B-GGUF`, 5.68 GB) | to record | to record | 1,545.8 (2,071-token prompt) | 35.8 (256 tokens) | 100/100 first attempt, median 0.9–2.9 s per call |
+| Qwen3.5-9B Q4_K_M (`unsloth/Qwen3.5-9B-GGUF`, 5.68 GB) | yes (`-ngl 99`; weights 5.3 GiB, all within the dedicated figure) | 5.7 GB dedicated (Task Manager) | 1,545.8 (2,071-token prompt) | 35.8 (256 tokens) | 100/100 first attempt, median 0.9–2.9 s per call |
 
 Measured on 2026-12-05 on Windows, with llama.cpp from winget, `-ngl 99 -c 16384 -np 1 --jinja` and
 `ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS={"enable_thinking": false}`. Median per call by stage: triage 1,581 ms,
 extract 928 ms, resolve 1,615 ms, plan_research 2,926 ms, draft 2,276 ms. That's well inside the plan's
-10 s per message target. VRAM is still to be recorded. Windows `nvidia-smi` can't show per-process memory,
-so see the GPU placement step in [docs/DEPLOY.md](docs/DEPLOY.md).
+10 s per message target. VRAM was read from Task Manager's *Dedicated GPU memory* column, because Windows
+`nvidia-smi` can't show per-process memory. It leaves about 10 GB of the 16 GB card free.
 
 Two larger candidates were tried first on this card. Gemma 4 26B-A4B QAT Q4_0 (14.44 GB) failed to load at
 8K context with a quantized KV cache. gpt-oss-20b MXFP4 (12.11 GB) loaded, but its median was about 18 s per

@@ -154,9 +154,11 @@ On Windows, `nvidia-smi` shows `[N/A]` for per-process memory: the display drive
   `nvidia-smi --query-gpu=memory.used,memory.total --format=csv`. The difference is
   llama-server's share.
 
-`llama-server` should hold roughly 7–8 GB (an estimate: weights plus KV cache and buffers).
-With `-ngl 99` and the weights only 5.3 GiB, a figure in that range means everything is on the
-GPU.
+`llama-server` measured 5.7 GB dedicated on the RTX 2000 Ada with `-c 16384`. Anything at or
+above the weights' 5.3 GiB means they're all on the GPU. If it reads well below that, some
+layers are on the CPU: check that `-ngl 99` is set. Also check Task Manager's *Shared GPU memory*
+column for `llama-server.exe` stays near zero. The Windows driver can quietly spill CUDA memory
+into system RAM, which slows everything down.
 
 **Speed.** Check the `median ms` column against the plan's target: a median of 10 seconds or
 less per message. Reasoning tokens count toward it.
