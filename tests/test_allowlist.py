@@ -94,6 +94,20 @@ ALLOWED: list[tuple[str, str]] = [
         "GET",
         "https://graph.microsoft.com/v1.0/me/mailFolders('inbox')/messages/delta?$skiptoken=abc",
     ),
+    # Verbatim link shapes from Microsoft Learn (delta-query-messages), checked 2026-12-05.
+    (
+        "GET",
+        "https://graph.microsoft.com/v1.0/me/mailfolders('AQMkADNkNAAAgEMAAAA')/messages/delta"
+        "?$skiptoken=GwcBoTmPuoTQWfcsAbkYM",
+    ),
+    (
+        "GET",
+        "https://graph.microsoft.com/v1.0/me/mailfolders('AQMkADNkNAAAgEMAAAA')/messages/delta"
+        "?$deltatoken=GwcBoTmPuoGNlgXgF1nyUNMXY",
+    ),
+    ("GET", "/me/mailFolders/inbox?$select=id"),
+    ("GET", "/me/mailFolders/sentitems?$select=id"),
+    ("GET", f"/me/messages/{MSG}?$select=uniqueBody"),
     ("POST", "/search/query"),
     ("POST", f"/me/messages/{MSG}/createReply"),
     ("POST", f"/me/messages/{MSG}/createReplyAll"),

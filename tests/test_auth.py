@@ -10,6 +10,8 @@ import pytest
 from assistant.graph import auth
 from assistant.graph.auth import (
     PHASE_0_SCOPES,
+    PHASE_1_SCOPES,
+    SCOPES,
     Authenticator,
     AuthError,
     NotSignedIn,
@@ -57,10 +59,14 @@ def make(app: FakeApp) -> Authenticator:
     return Authenticator("tenant", "client", app=app)
 
 
-def test_phase0_scopes_exclude_reserved_and_mail_send() -> None:
+def test_scopes_per_phase_exclude_reserved_and_mail_send() -> None:
     assert PHASE_0_SCOPES == ("User.Read",)
-    lowered = {s.lower() for s in PHASE_0_SCOPES}
-    assert not lowered & {"offline_access", "openid", "profile", "mail.send"}
+    assert PHASE_1_SCOPES == ("User.Read", "Mail.Read")
+    assert SCOPES == PHASE_1_SCOPES  # read-only: Mail.ReadWrite waits for Phase 3
+    for scopes in (PHASE_0_SCOPES, PHASE_1_SCOPES, SCOPES):
+        lowered = {s.lower() for s in scopes}
+        assert not lowered & {"offline_access", "openid", "profile", "mail.send"}
+        assert not any(s.endswith(".readwrite") or s.startswith("mail.send") for s in lowered)
 
 
 @pytest.mark.parametrize("bad", [["User.Read", "offline_access"], ["openid"], ["Mail.Send"], []])
@@ -72,7 +78,7 @@ def test_validate_scopes_rejects(bad: list[str]) -> None:
 def test_silent_token_from_cache() -> None:
     app = FakeApp(accounts=[{"username": "u"}], silent={"access_token": "cached-token"})
     assert make(app).token() == "cached-token"
-    assert app.calls == [("silent", ["User.Read"])]
+    assert app.calls == [("silent", ["User.Read", "Mail.Read"])]
 
 
 def test_no_account_raises_not_signed_in_without_interactive() -> None:
@@ -83,7 +89,7 @@ def test_no_account_raises_not_signed_in_without_interactive() -> None:
 def test_falls_back_to_browser_sign_in() -> None:
     app = FakeApp()
     assert make(app).token(interactive=True) == "interactive-token"
-    assert ("interactive", ["User.Read"]) in app.calls
+    assert ("interactive", ["User.Read", "Mail.Read"]) in app.calls
 
 
 def test_device_code_flow_echoes_instructions() -> None:

@@ -1,0 +1,49 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(message)",
+  "@odata.nextLink": "https://graph.microsoft.com/v1.0/me/mailfolders('AAMkSyntheticInbox0=')/messages/delta?$skiptoken=inbox-page-2",
+  "value": [
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "msg-in-001",
+      "internetMessageId": "<001@mail.example.com>",
+      "conversationId": "conv-A",
+      "from": {"emailAddress": {"name": "Alex Doe", "address": "alex.doe@example.com"}},
+      "sender": {"emailAddress": {"name": "Alex Doe", "address": "alex.doe@example.com"}},
+      "toRecipients": [{"emailAddress": {"name": "Jordan Sample", "address": "jordan.sample@example.com"}}],
+      "ccRecipients": [],
+      "subject": "Q3 revenue figures",
+      "receivedDateTime": "@days_ago:3",
+      "body": {"contentType": "text", "content": "Hi Jordan,\nCould you send me the Q3 revenue figures for the northern region by Friday?\nThanks,\nAlex"},
+      "uniqueBody": {"contentType": "text", "content": "Hi Jordan,\nCould you send me the Q3 revenue figures for the northern region by Friday?\nThanks,\nAlex"},
+      "webLink": "https://outlook.office365.com/owa/?ItemID=msg-in-001&exvsurl=1&viewmodel=ReadMessageItem"
+    },
+    {
+      "@odata.type": "#microsoft.graph.eventMessageRequest",
+      "id": "msg-in-002",
+      "internetMessageId": "<002@mail.example.org>",
+      "conversationId": "conv-B",
+      "from": {"emailAddress": {"name": "Sam Rivera", "address": "sam.rivera@example.org"}},
+      "toRecipients": [{"emailAddress": {"name": "Jordan Sample", "address": "jordan.sample@example.com"}}],
+      "ccRecipients": [],
+      "subject": "Vendor review sync",
+      "receivedDateTime": "@days_ago:3",
+      "body": {"contentType": "text", "content": "Let's walk through the vendor list."},
+      "uniqueBody": {"contentType": "text", "content": "Let's walk through the vendor list."},
+      "webLink": "https://outlook.office365.com/owa/?ItemID=msg-in-002"
+    },
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "msg-in-003",
+      "internetMessageId": "<003@ci.example.com>",
+      "conversationId": "conv-C",
+      "from": {"emailAddress": {"name": "Build Bot", "address": "no-reply@ci.example.com"}},
+      "toRecipients": [{"emailAddress": {"name": "Jordan Sample", "address": "jordan.sample@example.com"}}],
+      "ccRecipients": [],
+      "subject": "Build 1234 passed",
+      "receivedDateTime": "@days_ago:2",
+      "body": {"contentType": "text", "content": "All 812 tests passed."},
+      "uniqueBody": {"contentType": "text", "content": "All 812 tests passed."},
+      "webLink": "https://outlook.office365.com/owa/?ItemID=msg-in-003"
+    }
+  ]
+}

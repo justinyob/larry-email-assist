@@ -1,0 +1,20 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(message)",
+  "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/mailfolders('AAMkSyntheticSent00=')/messages/delta?$deltatoken=sent-round-1",
+  "value": [
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "msg-out-001",
+      "internetMessageId": "<101@mail.example.com>",
+      "conversationId": "conv-B",
+      "from": {"emailAddress": {"name": "Jordan Sample", "address": "jordan.sample@example.com"}},
+      "toRecipients": [{"emailAddress": {"name": "Sam Rivera", "address": "sam.rivera@example.org"}}],
+      "ccRecipients": [],
+      "subject": "RE: Vendor review sync",
+      "receivedDateTime": "@days_ago:2",
+      "body": {"contentType": "text", "content": "Works for me."},
+      "uniqueBody": {"contentType": "text", "content": "Works for me."},
+      "webLink": "https://outlook.office365.com/owa/?ItemID=msg-out-001"
+    }
+  ]
+}

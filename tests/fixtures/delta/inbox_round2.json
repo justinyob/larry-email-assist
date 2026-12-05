@@ -1,0 +1,40 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(message)",
+  "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/mailfolders('AAMkSyntheticInbox0=')/messages/delta?$deltatoken=inbox-round-2",
+  "value": [
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "msg-in-007",
+      "internetMessageId": "<007@mail.example.com>",
+      "conversationId": "conv-A",
+      "from": {"emailAddress": {"name": "Alex Doe", "address": "alex.doe@example.com"}},
+      "toRecipients": [{"emailAddress": {"name": "Jordan Sample", "address": "jordan.sample@example.com"}}],
+      "ccRecipients": [],
+      "subject": "RE: Q3 revenue figures",
+      "receivedDateTime": "@days_ago:0",
+      "body": {"contentType": "text", "content": "Thanks. Could you add the western region too?\n\n> earlier message"},
+      "uniqueBody": {"contentType": "text", "content": "Thanks. Could you add the western region too?"},
+      "webLink": "https://outlook.office365.com/owa/?ItemID=msg-in-007"
+    },
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "msg-in-001",
+      "isRead": true
+    },
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "msg-in-003",
+      "@removed": {"reason": "deleted"}
+    },
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "msg-in-old",
+      "isRead": true
+    },
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "msg-in-gone",
+      "isRead": true
+    }
+  ]
+}

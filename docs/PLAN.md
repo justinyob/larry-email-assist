@@ -331,7 +331,7 @@ Rules run before the model and skip the LLM entirely when they match.
 - [ ] A second run with no new mail makes zero LLM calls.
 - [ ] Killing the process mid-run and restarting creates no duplicate messages or tasks.
 - [ ] `assistant tasks` lists open tasks with requester, subject, age and a link to the message.
-- [ ] Fixture tests cover delta paging, removed items, throttling and each prefilter rule.
+- [x] Fixture tests cover delta paging, removed items, throttling and each prefilter rule.
 - [ ] Triage recall on the eval set meets the target in the eval section.
 
 ## Phase 2: check-off from Sent Items

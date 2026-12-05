@@ -1,0 +1,14 @@
+{
+  "@odata.type": "#microsoft.graph.message",
+  "id": "msg-in-old",
+  "internetMessageId": "<900@mail.example.com>",
+  "conversationId": "conv-OLD",
+  "from": {"emailAddress": {"name": "Alex Doe", "address": "alex.doe@example.com"}},
+  "toRecipients": [{"emailAddress": {"name": "Jordan Sample", "address": "jordan.sample@example.com"}}],
+  "ccRecipients": [],
+  "subject": "Old thread",
+  "receivedDateTime": "@days_ago:60",
+  "body": {"contentType": "text", "content": "From two months ago."},
+  "uniqueBody": {"contentType": "text", "content": "From two months ago."},
+  "webLink": "https://outlook.office365.com/owa/?ItemID=msg-in-old"
+}

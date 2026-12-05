@@ -24,8 +24,11 @@ from msal_extensions import FilePersistence, PersistedTokenCache, build_encrypte
 
 log = logging.getLogger(__name__)
 
-# Phase 0 scopes. Later phases append theirs (see docs/PLAN.md). Never Mail.Send.
+# Scopes per phase (docs/PLAN.md access table). Never Mail.Send.
 PHASE_0_SCOPES: tuple[str, ...] = ("User.Read",)
+PHASE_1_SCOPES: tuple[str, ...] = (*PHASE_0_SCOPES, "Mail.Read")
+# What this build asks for. Adding a scope makes the next sign-in ask for consent again.
+SCOPES: tuple[str, ...] = PHASE_1_SCOPES
 RESERVED_SCOPES = frozenset({"openid", "profile", "offline_access"})
 FORBIDDEN_SCOPES = frozenset({"mail.send", "mail.send.shared"})
 
@@ -111,7 +114,7 @@ class Authenticator:
         client_id: str,
         *,
         token_cache: msal.TokenCache | None = None,
-        scopes: Sequence[str] = PHASE_0_SCOPES,
+        scopes: Sequence[str] = SCOPES,
         app: PublicClientApp | None = None,
     ) -> None:
         self.scopes = validate_scopes(scopes)
@@ -125,10 +128,15 @@ class Authenticator:
         """Access token from cache, refreshing it if needed. Raises NotSignedIn."""
         accounts = self._app.get_accounts()
         if not accounts:
-            raise NotSignedIn("No signed-in account in the token cache.")
+            raise NotSignedIn(
+                "No signed-in account in the token cache. Run `assistant whoami` to sign in."
+            )
         result = self._app.acquire_token_silent(self.scopes, account=accounts[0])
         if not result:
-            raise NotSignedIn("Cached sign-in expired or needs new consent.")
+            raise NotSignedIn(
+                "Cached sign-in expired or needs consent for new scopes. "
+                "Run `assistant whoami` to sign in again."
+            )
         return _token_or_raise(result, "Silent token refresh")
 
     def sign_in(self, *, device_code: bool = False, echo: Callable[[str], None] = print) -> str:

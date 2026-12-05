@@ -1,0 +1,93 @@
+"""A fake llama-server for pipeline tests, served through respx.
+
+Decides triage by message subject and returns scripted extraction results, so tests control the
+model's answers. Records every stage call with its decoded DATA payload for assertions.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+import respx
+
+from tests.conftest import load_fixture
+
+BASE = "http://127.0.0.1:8080"
+_DATA = re.compile(r"<<<DATA (\w+)>>>\n(.*)\n<<<END DATA \1>>>", re.S)
+
+
+@dataclass
+class Call:
+    stage: str
+    payload: dict[str, Any]
+    system: str
+
+
+@dataclass
+class FakeModel:
+    # Subject -> triage category. Unknown subjects are "fyi".
+    categories: dict[str, str] = field(default_factory=dict)
+    # Subject -> extracted tasks (dicts in ExtractedTask shape, missing keys filled in).
+    tasks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    # Stages whose every reply is invalid JSON.
+    invalid: set[str] = field(default_factory=set)
+    # Stages where the server drops the connection.
+    unreachable: set[str] = field(default_factory=set)
+    healthy: bool = True
+    calls: list[Call] = field(default_factory=list)
+    health_checks: int = 0
+
+    def install(self, router: respx.Router | None = None) -> None:
+        target = router if router is not None else respx
+        target.get(f"{BASE}/health").mock(side_effect=self._health)
+        target.post(f"{BASE}/v1/chat/completions").mock(side_effect=self._chat)
+
+    def stage_calls(self, stage: str) -> list[Call]:
+        return [c for c in self.calls if c.stage == stage]
+
+    def _health(self, request: httpx.Request) -> httpx.Response:
+        self.health_checks += 1
+        if self.healthy:
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(503, json={"error": {"message": "Loading model"}})
+
+    def _chat(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        stage = body["response_format"]["json_schema"]["name"]
+        system, user = body["messages"][0]["content"], body["messages"][1]["content"]
+        match = _DATA.search(user)
+        assert match is not None, "untrusted content must be inside DATA markers"
+        payload = json.loads(match.group(2))
+        self.calls.append(Call(stage, payload, system))
+        if stage in self.unreachable:
+            raise httpx.ConnectError("connection refused")
+        subject = payload["message"]["subject"]
+        if stage in self.invalid:
+            content = "not json"
+        elif stage == "triage":
+            category = self.categories.get(subject, "fyi")
+            content = json.dumps(
+                {"category": category, "addressed_to_me": True, "reason": "Synthetic reason."}
+            )
+        elif stage == "extract":
+            tasks = [
+                {
+                    "detail": "",
+                    "kind": "reply",
+                    "requester": "",
+                    "due_date": None,
+                    "question_text": None,
+                }
+                | t
+                for t in self.tasks.get(subject, [])
+            ]
+            content = json.dumps({"tasks": tasks})
+        else:
+            raise AssertionError(f"Phase 1 should not call stage {stage}")
+        reply = load_fixture("llm_chat_triage_ok.json")
+        reply["choices"][0]["message"]["content"] = content
+        return httpx.Response(200, json=reply)
