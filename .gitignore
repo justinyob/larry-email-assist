@@ -1,0 +1,20 @@
+# Real mail, database, token cache, logs, eval set: never commit.
+data/
+# Model weights.
+models/
+# Local configuration (tenant id, client id, personal details).
+.env
+
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+*.egg-info/
+dist/
+build/
+
+# Claude Code local overrides
+.claude/settings.local.json

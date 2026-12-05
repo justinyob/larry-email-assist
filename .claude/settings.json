@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(./data/**)",
+      "Edit(./data/**)",
+      "Read(./models/**)",
+      "Edit(./models/**)",
+      "Read(./.env)",
+      "Edit(./.env)",
+      "Bash(cat data/*)",
+      "Bash(cat ./data/*)",
+      "Bash(sqlite3 data/*)",
+      "Bash(sqlite3 ./data/*)"
+    ]
+  }
+}

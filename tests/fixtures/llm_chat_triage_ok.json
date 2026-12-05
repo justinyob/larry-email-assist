@@ -1,0 +1,22 @@
+{
+  "choices": [
+    {
+      "finish_reason": "stop",
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "{\"category\": \"needs_reply\", \"addressed_to_me\": true, \"reason\": \"Alex asks for figures by Friday.\"}"
+      }
+    }
+  ],
+  "created": 1796504458,
+  "model": "/opt/models/synthetic-model-Q4_K_M.gguf",
+  "system_fingerprint": "b13019-7f6ead10d",
+  "object": "chat.completion",
+  "usage": {"completion_tokens": 31, "prompt_tokens": 612, "total_tokens": 643, "prompt_tokens_details": {"cached_tokens": 0}},
+  "id": "chatcmpl-synthetic",
+  "timings": {
+    "cache_n": 0, "prompt_n": 612, "prompt_ms": 410.2, "prompt_per_token_ms": 0.67, "prompt_per_second": 1491.9,
+    "predicted_n": 31, "predicted_ms": 1240.0, "predicted_per_token_ms": 40.0, "predicted_per_second": 25.0
+  }
+}
