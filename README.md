@@ -58,8 +58,8 @@ return empty content. `llm-check` reports this as
 | Model family | Setting |
 | --- | --- |
 | Gemma 4 | `{"enable_thinking": false}` (verified). The model card says thinking is off by default, but llama-server's template turns it on. |
-| Qwen3.5 | `{"enable_thinking": false}` (verified) |
-| gpt-oss | `{"reasoning_effort": "low"}`, plus `ASSISTANT_LLM_EXTRA_MAX_TOKENS=1024` (the `.env.example` default; not yet verified). It always reasons, and reasoning can't be turned off. |
+| Qwen3.5 | `{"enable_thinking": false}` (verified on Qwen3.5-27B; the `.env.example` default) |
+| gpt-oss | `{"reasoning_effort": "low"}`, plus `ASSISTANT_LLM_EXTRA_MAX_TOKENS=1024` (not verified). It always reasons; on the RTX 2000 that gave a median of about 18 s per call. |
 
 You can also start the server with `--reasoning off` or `--reasoning-budget N` (from `--help`).
 
@@ -98,14 +98,16 @@ Fill in from `nvidia-smi` while `llama-server` is running, and from `assistant l
 
 | Model / quant | Fully on GPU (`nvidia-smi`) | VRAM used | Prompt tok/s (2,000-token prompt) | Generation tok/s | `llm-check` 5x20 |
 | --- | --- | --- | --- | --- | --- |
-| gpt-oss-20b MXFP4 (`ggml-org/gpt-oss-20b-GGUF`, 12.11 GB) | | | | | |
+| Qwen3.5-9B Q4_K_M (`unsloth/Qwen3.5-9B-GGUF`, 5.68 GB) | | | | | |
 
-Gemma 4 26B-A4B QAT Q4_0 (14.44 GB) was tried first and failed to load on this card at 8K context with a
-quantized KV cache, so production uses gpt-oss-20b. Steps are in [docs/DEPLOY.md](docs/DEPLOY.md).
+Two larger candidates were tried first on this card. Gemma 4 26B-A4B QAT Q4_0 (14.44 GB) failed to load at
+8K context with a quantized KV cache. gpt-oss-20b MXFP4 (12.11 GB) loaded, but its median was about 18 s per
+call because it always reasons; the plan's target is 10 s or less per message. Production uses
+Qwen3.5-9B with thinking off. Steps are in [docs/DEPLOY.md](docs/DEPLOY.md).
 
 ### Development only (RTX 3090 24 GB): does not count for Phase 0
 
-This was measured with Gemma 4 before the switch to gpt-oss-20b. gpt-oss has not been run on the dev machine.
+This was measured with Gemma 4 before the switch to Qwen3.5-9B. Qwen3.5-9B has not been run on the dev machine.
 
 Measured on 2026-12-05 with llama-server b13019, `-ngl 99 -c 16384 -np 1 --jinja`, and
 `ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS={"enable_thinking": false}`.
