@@ -9,6 +9,7 @@ import difflib
 import ipaddress
 import json
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
@@ -46,6 +47,14 @@ def is_loopback_url(url: str) -> bool:
         return False
 
 
+# Sender addresses that mark a message as automated (prefilter). Matched case-insensitively
+# with re.search against the full address. Override with ASSISTANT_AUTOMATED_SENDER_PATTERNS.
+DEFAULT_AUTOMATED_SENDER_PATTERNS: tuple[str, ...] = (
+    r"^[^@]*(no[-_.]?reply|do[-_.]?not[-_.]?reply)[^@]*@",
+    r"^(notifications?|notify|alerts?|mailer-daemon|postmaster|bounces?)([-+._][^@]*)?@",
+)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="ASSISTANT_",
@@ -79,6 +88,45 @@ class Settings(BaseSettings):
     llm_extra_max_tokens: int = Field(default=0, ge=0)
 
     poll_interval_s: int = Field(default=120, ge=10)
+    # First sync only: how many days of mail to fetch (docs/PLAN.md open decision; default 14).
+    backfill_days: int = Field(default=14, ge=1, le=365)
+    # Graph does not document uniqueBody in a delta $select. If the first sync fails with HTTP
+    # 400, set this to false: unique bodies are then fetched one message at a time.
+    delta_select_unique_body: bool = True
+
+    # Other addresses that are you (comma-separated), in addition to user_email and /me.
+    user_aliases: Annotated[list[str], NoDecode] = Field(default_factory=list)
+    # JSON list of regexes; see DEFAULT_AUTOMATED_SENDER_PATTERNS.
+    automated_sender_patterns: Annotated[list[str], NoDecode] = Field(
+        default_factory=lambda: list(DEFAULT_AUTOMATED_SENDER_PATTERNS)
+    )
+
+    @field_validator("user_aliases", mode="before")
+    @classmethod
+    def _parse_aliases(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return [part.strip() for part in value.split(",") if part.strip()]
+        return value
+
+    @field_validator("automated_sender_patterns", mode="before")
+    @classmethod
+    def _parse_patterns(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except json.JSONDecodeError:
+                raise ValueError(
+                    "ASSISTANT_AUTOMATED_SENDER_PATTERNS must be a JSON list of regexes, e.g. "
+                    '["^noreply@"]'
+                ) from None
+        if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+            raise ValueError("ASSISTANT_AUTOMATED_SENDER_PATTERNS must be a JSON list of strings")
+        for pattern in value:
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                raise ValueError(f"invalid regex in automated_sender_patterns: {exc}") from None
+        return value
 
     @field_validator("llm_base_url")
     @classmethod
@@ -110,6 +158,14 @@ class Settings(BaseSettings):
         if not isinstance(parsed, dict):
             raise ValueError("ASSISTANT_LLM_CHAT_TEMPLATE_KWARGS must be a JSON object ({...})")
         return parsed
+
+    @cached_property
+    def evalset_dir(self) -> Path:
+        return self.data_dir / "evalset"
+
+    @cached_property
+    def evals_dir(self) -> Path:
+        return self.data_dir / "evals"
 
     @cached_property
     def db_path(self) -> Path:

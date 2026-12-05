@@ -1,4 +1,4 @@
--- Assistant state. Schema version 1 (PRAGMA user_version).
+-- Assistant state. Schema version 2 (PRAGMA user_version); see MIGRATIONS in store.py.
 -- Every pipeline stage reads its work queue from a status column, so a crash resumes cleanly.
 -- Applied by store.apply_schema(); safe to run more than once.
 
@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   kind                    TEXT NOT NULL,   -- reply | action | both
   requester               TEXT,
   due_date                TEXT,
+  question_text           TEXT,            -- the question to answer (reply | both); added in v2
   status                  TEXT NOT NULL DEFAULT 'open',  -- open | drafted | done | dismissed
   resolved_by_message_id  TEXT,
   resolution_note         TEXT,
@@ -54,6 +55,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at              TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_conv ON tasks(conversation_id, status);
+CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 
 CREATE TABLE IF NOT EXISTS drafts (
   id              INTEGER PRIMARY KEY,

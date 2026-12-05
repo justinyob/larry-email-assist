@@ -1,0 +1,47 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(message)",
+  "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/mailfolders('AAMkSyntheticInbox0=')/messages/delta?$deltatoken=inbox-round-1",
+  "value": [
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "msg-in-004",
+      "internetMessageId": "<004@mail.example.net>",
+      "conversationId": "conv-D",
+      "from": {"emailAddress": {"name": "Pat Okafor", "address": "pat.okafor@example.net"}},
+      "toRecipients": [{"emailAddress": {"name": "Platform Team", "address": "platform-team@example.com"}}],
+      "ccRecipients": [{"emailAddress": {"name": "Jordan Sample", "address": "jordan.sample@example.com"}}],
+      "subject": "Release notes for 4.2",
+      "receivedDateTime": "@days_ago:2",
+      "body": {"contentType": "html", "content": "<html><head><style>p{color:red}</style></head><body><p>Team,</p><p>Release notes for 4.2 are attached &amp; published.</p><script>alert(1)</script></body></html>"},
+      "webLink": "https://outlook.office365.com/owa/?ItemID=msg-in-004"
+    },
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "msg-in-005",
+      "internetMessageId": "<005@mail.example.net>",
+      "conversationId": "conv-E",
+      "from": {"emailAddress": {"name": "Pat Okafor", "address": "pat.okafor@example.net"}},
+      "toRecipients": [{"emailAddress": {"name": "Platform Team", "address": "platform-team@example.com"}}],
+      "ccRecipients": [{"emailAddress": {"name": "Jordan Sample", "address": "jordan.sample@example.com"}}],
+      "subject": "Budget sign-off",
+      "receivedDateTime": "@days_ago:1",
+      "body": {"contentType": "text", "content": "Team, the budget is final. Jordan, can you confirm sign-off by Thursday?"},
+      "uniqueBody": {"contentType": "text", "content": "Team, the budget is final. Jordan, can you confirm sign-off by Thursday?"},
+      "webLink": "https://outlook.office365.com/owa/?ItemID=msg-in-005"
+    },
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "msg-in-006",
+      "internetMessageId": "<006@mail.example.com>",
+      "conversationId": "conv-F",
+      "from": {"emailAddress": {"name": "Jordan Sample", "address": "Jordan.Sample@example.com"}},
+      "toRecipients": [{"emailAddress": {"name": "Jordan Sample", "address": "jordan.sample@example.com"}}],
+      "ccRecipients": [],
+      "subject": "Note to self",
+      "receivedDateTime": "@days_ago:1",
+      "body": {"contentType": "text", "content": "Remember the parking permit."},
+      "uniqueBody": {"contentType": "text", "content": "Remember the parking permit."},
+      "webLink": "https://outlook.office365.com/owa/?ItemID=msg-in-006"
+    }
+  ]
+}

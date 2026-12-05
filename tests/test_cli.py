@@ -262,3 +262,17 @@ def test_llm_check_shows_configured_options(monkeypatch: pytest.MonkeyPatch) -> 
         result = runner.invoke(cli.app, ["llm-check", "--no-record"])
     assert 'chat_template_kwargs: {"enable_thinking": false}; extra max tokens: 0' in result.output
     assert "Warning" not in result.output
+
+
+def test_phase1_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    s = Settings()
+    assert (s.backfill_days, s.user_aliases, s.delta_select_unique_body) == (14, [], True)
+    assert len(s.automated_sender_patterns) == 2
+    monkeypatch.setenv("ASSISTANT_USER_ALIASES", " j.sample@example.com, ,jordan@example.org ")
+    monkeypatch.setenv("ASSISTANT_BACKFILL_DAYS", "30")
+    s = Settings()
+    assert s.user_aliases == ["j.sample@example.com", "jordan@example.org"]
+    assert s.backfill_days == 30
+    monkeypatch.setenv("ASSISTANT_AUTOMATED_SENDER_PATTERNS", "^noreply@")
+    with pytest.raises(ValueError, match="JSON list"):
+        Settings()

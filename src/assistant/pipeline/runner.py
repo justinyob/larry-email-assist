@@ -1,0 +1,84 @@
+"""The polling loop: sync, then triage and extraction, then sleep (default 120 s).
+
+A sync failure (Graph error, network) is logged and the cycle still processes what is already
+queued. A llama-server outage pauses processing; sync keeps running. Sign-in problems and
+allow-list refusals are not caught: they need a person.
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+import httpx
+
+from assistant.db.store import Store
+from assistant.graph.client import GraphError
+from assistant.graph.mail import GraphProtocolError
+from assistant.mailbox import DeltaReset, MailSource
+from assistant.pipeline.prefilter import Owner
+from assistant.pipeline.sync import FolderSyncResult, sync_all
+from assistant.pipeline.triage import TriageProcessor, TriageRunResult
+
+log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class CycleResult:
+    sync: list[FolderSyncResult]
+    sync_error: str | None
+    triage: TriageRunResult
+
+
+class Runner:
+    def __init__(
+        self,
+        *,
+        store: Store,
+        source: MailSource,
+        processor: TriageProcessor,
+        owner: Owner,
+        backfill_days: int,
+        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._store = store
+        self._source = source
+        self._processor = processor
+        self._owner = owner
+        self._backfill = timedelta(days=backfill_days)
+        self._clock = clock
+        self._sleep = sleep
+
+    def cycle(self, *, retry_errors: bool = False) -> CycleResult:
+        since = self._clock() - self._backfill
+        synced: list[FolderSyncResult] = []
+        sync_error: str | None = None
+        try:
+            synced = sync_all(self._store, self._source, self._owner, since=since)
+        except (GraphError, GraphProtocolError, DeltaReset, httpx.TransportError) as exc:
+            sync_error = f"{type(exc).__name__}: {exc}"
+            log.warning("sync failed: %s", sync_error)
+        triage = self._processor.run(retry_errors=retry_errors)
+        return CycleResult(synced, sync_error, triage)
+
+    def run(
+        self,
+        interval_s: float,
+        *,
+        max_cycles: int | None = None,
+        retry_errors: bool = False,
+        on_cycle: Callable[[CycleResult], None] | None = None,
+    ) -> None:
+        cycles = 0
+        while True:
+            result = self.cycle(retry_errors=retry_errors and cycles == 0)
+            cycles += 1
+            if on_cycle is not None:
+                on_cycle(result)
+            if max_cycles is not None and cycles >= max_cycles:
+                return
+            self._sleep(interval_s)

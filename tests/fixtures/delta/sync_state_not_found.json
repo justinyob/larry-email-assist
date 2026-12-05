@@ -1,0 +1,7 @@
+{
+  "error": {
+    "code": "syncStateNotFound",
+    "message": "The sync state was not found or has expired.",
+    "innerError": {"request-id": "00000000-0000-0000-0000-000000000000", "date": "2026-12-05T10:00:00"}
+  }
+}

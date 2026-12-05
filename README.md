@@ -5,7 +5,8 @@ incoming asks into a to-do list, and drafts replies for review. All inference ru
 `llama-server`, so no mail content reaches a cloud model. The build plan and source of truth is
 [docs/PLAN.md](docs/PLAN.md).
 
-**Status:** Phase 0 (scaffold, sign-in, Graph allow-list, model smoke test).
+**Status:** Phase 1 (read-only sync of Inbox and Sent Items, prefilter, triage and task
+extraction, task list, triage eval). Phase 0 is done.
 
 ## Safety properties
 
@@ -17,6 +18,7 @@ incoming asks into a to-do list, and drafts replies for review. All inference ru
 - The LLM client only talks to a loopback URL. Mail content goes only in the user turn,
   JSON-encoded inside nonce-tagged `DATA` markers. It never goes in a system prompt.
 - `data/` (database, token cache, logs), `models/` and `.env` are git-ignored.
+- Phase 1 is read-only: the token has `Mail.Read` only, and the sync issues GET requests only.
 
 ## Setup
 
@@ -34,7 +36,7 @@ cp .env.example .env             # then fill in tenant id, client id, your name 
 ### Entra app registration
 
 Single-tenant public client, redirect URI `http://localhost` (Mobile and desktop platform).
-Phase 0 delegated scopes: `User.Read` and `offline_access`. Do not pass `offline_access` in
+Delegated scopes so far: `User.Read`, `Mail.Read` and `offline_access`. Do not pass `offline_access` in
 code, because MSAL adds it and raises an error on reserved scopes. If you want `--device-code`
 sign-in, also turn on **Allow public client flows**. Some tenants block device-code sign-in
 with Conditional Access.
@@ -72,6 +74,42 @@ uv run assistant llm-check               # 20 runs x 5 stage schemas on syntheti
 uv run assistant llm-check --bench       # also prompt / generation tokens per second (~2,000-token prompt)
 uv run assistant llm-check --bench-only --bench-tokens 2000 --bench-runs 3
 ```
+
+Phase 1:
+
+```sh
+uv run assistant sync                    # fetch new mail once (no model calls)
+uv run assistant run                     # loop: sync, triage, extract tasks; every 120 s
+uv run assistant run --once              # one cycle
+uv run assistant run --once --retry-errors   # also re-queue messages whose triage failed
+uv run assistant tasks                   # open tasks: requester, subject, age, Outlook link
+uv run assistant tasks --all             # include done and dismissed
+uv run assistant done 12                 # close task #12 by hand
+uv run assistant dismiss 12              # not a real task
+uv run assistant eval label              # label stored messages for the eval set (data/evalset/)
+uv run assistant eval run                # triage recall/precision against your labels
+```
+
+How Phase 1 works:
+
+- **Sync** runs a Graph delta query per folder (Inbox, Sent Items). The first sync fetches
+  `ASSISTANT_BACKFILL_DAYS` (14) days. Each page commits on its own, and the delta link is stored
+  with the last page, so a crash replays pages harmlessly. Deleted or moved-out messages are
+  flagged `removed`, never deleted. An expired delta link triggers a full resync.
+- **Prefilter** skips the model for mail you sent, meeting messages, automated senders, and
+  mail where you are only on CC and not named in the body.
+- **Triage** runs on everything else. `needs_reply` and `action_for_me` go on to **extraction**,
+  which sees the last three thread messages and the thread's open tasks and returns only new
+  tasks. If it finds none in a thread with no open tasks, a generic "Reply: subject" task is
+  created, so an ask is never silently dropped.
+- Results and tasks for a message are written in one transaction, only while it is still
+  pending, so a restart never duplicates tasks. Messages whose triage fails twice are marked
+  `error` and wait for `--retry-errors`; a run with no new mail makes no model calls.
+- If llama-server is down, processing pauses and sync keeps going.
+
+**Sharing output with Claude Code.** `sync`, `run` and `eval run` print counts, ids and metrics
+only, never mail content. `tasks` and `eval label` show subjects, names and bodies: don't paste
+them anywhere.
 
 `llm-check` runs as a synthetic identity on invented messages. It turns off the client's retry,
 so any first-attempt failure counts. Its 20 runs cycle through five different inputs per stage

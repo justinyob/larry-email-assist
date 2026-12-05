@@ -26,8 +26,8 @@ build and confirm the flags in step 5 still exist.
 Register a **single-tenant public client** app:
 
 - Platform: *Mobile and desktop applications*, redirect URI `http://localhost`.
-- Delegated API permissions for Phase 0: `User.Read` and `offline_access`. Never add
-  `Mail.Send`.
+- Delegated API permissions for Phase 0: `User.Read` and `offline_access`. Phase 1 adds
+  `Mail.Read`. Never add `Mail.Send`.
 - Optional, for `--device-code` sign-in: Authentication, then *Allow public client flows*, set to
   Yes. Some tenants block device-code sign-in with Conditional Access. Browser sign-in is the
   default.
@@ -175,6 +175,89 @@ Fill in the **Production (RTX 2000 Ada 16 GB)** table in [README.md](../README.m
 Also tick the Phase 0 boxes in PLAN.md. Commit only the README and PLAN.md changes. Never
 commit `.env` or anything under `data/`.
 
+## 8. Phase 1: sync and triage
+
+Phase 1 adds `Mail.Read`. IT has approved it (PLAN.md access table); it must also be listed
+under the app registration's *API permissions*.
+
+Update the code and dependencies. Step 3 left you on the `phase-0` branch, so switch to `main`
+first:
+
+```powershell
+git checkout main
+git pull
+uv sync
+uv run assistant --help    # lists sync, run, tasks, done, dismiss and eval
+```
+
+The database upgrades itself (schema version 1 to 2) the first time any command opens it.
+Nothing is lost.
+
+**Consent to Mail.Read.** The cached Phase 0 token lacks the new scope, so the next sign-in asks
+again. Run this once and approve the consent screen:
+
+```powershell
+uv run assistant whoami
+```
+
+**First sync.** This fetches 14 days of Inbox and Sent Items, with no model calls:
+
+```powershell
+uv run assistant sync
+```
+
+It prints one line per folder and the number of messages waiting for triage. If it fails with
+`HTTP 400`, set `ASSISTANT_DELTA_SELECT_UNIQUE_BODY=false` in `.env` and run it again (see
+Troubleshooting).
+
+**Triage.** With llama-server running:
+
+```powershell
+uv run assistant run --once
+uv run assistant tasks
+```
+
+Then check the checklist items:
+
+1. **Zero model calls on a quiet run.** Run `uv run assistant run --once` twice more. When no
+   new mail arrived in between, the line reads `triage: 0 by model, 0 by rule, 0 task(s)`.
+   To check the database too, count rows before and after:
+   `uv run python -c "import sqlite3; print(sqlite3.connect('data/assistant.db').execute('select count(*) from llm_calls').fetchone()[0])"`
+2. **Kill and restart.** Start `uv run assistant run`, then close the terminal window (or end
+   the process in Task Manager) while it is still triaging. Start it again and let it finish
+   a cycle. This then prints two zeros (no duplicate messages, no duplicate tasks):
+   `uv run python -c "import sqlite3; c=sqlite3.connect('data/assistant.db'); print(c.execute('select count(*)-count(distinct id) from messages').fetchone()[0], c.execute('select count(*) from (select source_message_id, title from tasks group by 1,2 having count(*)>1)').fetchone()[0])"`
+3. **Task list.** `uv run assistant tasks` shows requester, subject, age and an Outlook link
+   for each open task. Don't paste this output anywhere: it contains mail content.
+
+**Leave it running.** `uv run assistant run` polls every 120 seconds until Ctrl+C. Running it
+as a Windows service is Phase 5.
+
+### Triage eval
+
+The eval set is your own labelled mail. It lives in `data/evalset/` and never leaves the
+machine.
+
+```powershell
+uv run assistant eval label --count 25    # repeat until 60-100 messages are labelled
+uv run assistant eval run
+```
+
+`eval label` shows one stored message at a time. Type 1 to 5 for the right category, then for
+`needs_reply` and `action_for_me` type the tasks you'd expect, one per line, blank line to
+finish. `s` skips, `q` quits; labels are saved as you go. Label what you would want, not what
+the tool did. Include some mail where you're only on CC, and some automated mail, so the
+prefilter is measured too.
+
+`eval run` runs the prefilter and the triage model on every labelled message and prints recall,
+precision, schema-valid rate and median seconds against the plan's targets (recall 0.95 or
+higher, precision 0.80 or higher). Its output has metrics and counts only, so it's safe to
+paste back into Claude Code. Per-message results go to `data/evals/`.
+
+If recall is below target, the confusion lines show where the misses went. A miss under `fyi`
+from a prefilter rule means the CC rule or a sender pattern is too broad; a miss from the model
+points at the triage prompt.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -191,3 +274,8 @@ commit `.env` or anything under `data/`.
 | `AADSTS7000218` with `--device-code` | *Allow public client flows* is off. Turn it on, or use browser sign-in. |
 | `Configuration error: llm_base_url must be a loopback ...` | `ASSISTANT_LLM_BASE_URL` points at a non-loopback host. Use `127.0.0.1`. |
 | `Refused <METHOD> <path>: ...` | The Graph allow-list blocked a request. That's intended. Nothing was sent. |
+| `sync` fails with `HTTP 400` on `mail folder delta` | Graph rejected `uniqueBody` in the delta query (not documented either way). Set `ASSISTANT_DELTA_SELECT_UNIQUE_BODY=false`; unique bodies are then fetched one message at a time. |
+| `Cached sign-in expired or needs consent for new scopes` | Run `uv run assistant whoami` and approve the consent screen (Phase 1 added `Mail.Read`). |
+| `HTTP 403` on `mail folder delta` | `Mail.Read` is not consented or not on the app registration. Check *API permissions*, then run `whoami` again. |
+| `run` prints `PAUSED: llama-server not ready` | Start llama-server. Messages wait as pending and are processed on the next cycle. |
+| `tasks` warns that messages failed triage | The model returned invalid JSON twice for them. Run `uv run assistant run --once --retry-errors`. |

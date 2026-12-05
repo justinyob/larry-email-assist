@@ -46,6 +46,44 @@ def test_reapplying_sql_over_existing_tables_does_not_fail(tmp_path: Path) -> No
     assert schema_version(conn) == SCHEMA_VERSION
 
 
+V1_TASKS = """
+CREATE TABLE tasks (
+  id INTEGER PRIMARY KEY, conversation_id TEXT NOT NULL,
+  source_message_id TEXT NOT NULL REFERENCES messages(id), title TEXT NOT NULL, detail TEXT,
+  kind TEXT NOT NULL, requester TEXT, due_date TEXT, status TEXT NOT NULL DEFAULT 'open',
+  resolved_by_message_id TEXT, resolution_note TEXT, todo_task_id TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+"""
+
+
+def test_version_1_database_is_migrated_in_place(tmp_path: Path) -> None:
+    """A Phase 0 database (as on the work machine) gains question_text and keeps its rows."""
+    path = tmp_path / "v1.db"
+    conn = connect(path)
+    apply_schema(conn)
+    conn.executescript(
+        "DROP TABLE tasks;" + V1_TASKS + "DROP INDEX IF EXISTS idx_tasks_status;"
+        "PRAGMA user_version = 1;"
+    )
+    conn.execute(
+        "INSERT INTO llm_calls (stage, model, ok, created_at) VALUES ('triage', 'm', 1, 'now')"
+    )
+    conn.close()
+    assert "question_text" not in columns(connect(path), "tasks")
+
+    store = Store.open(path)
+    assert schema_version(store.conn) == SCHEMA_VERSION == 2
+    assert "question_text" in columns(store.conn, "tasks")
+    assert len(store.recent_llm_calls()) == 1
+    indexes = {
+        r[0] for r in store.conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
+    }
+    assert "idx_tasks_status" in indexes
+    store.close()
+    Store.open(path).close()  # reopening is a no-op
+
+
 def test_added_columns_exist(store: Store) -> None:
     cols = columns(store.conn, "messages")
     assert {"message_kind", "resolve_status", "triage_status", "unique_body_text"} <= cols
@@ -117,3 +155,19 @@ def test_transaction_rolls_back_on_error(store: Store) -> None:
     with store.transaction():
         store.set_sync_state(SyncState("sentitems", "link", "t"))
     assert store.get_sync_state("sentitems") is not None
+
+
+def test_upsert_requires_complete_new_message(store: Store) -> None:
+    from assistant.mailbox import MailMessage
+
+    with pytest.raises(ValueError, match="incomplete"):
+        store.upsert_message(MailMessage(id="m1", subject="x"), folder="inbox", direction="in")
+
+
+def test_mark_removed_only_in_that_folder(store: Store) -> None:
+    from tests.builders import mail, store_mail
+
+    row = store_mail(store, mail())
+    assert store.mark_removed("sentitems", [row.id]) == 0
+    assert store.mark_removed("inbox", [row.id, "unknown"]) == 1
+    assert store.mark_removed("inbox", [row.id]) == 0  # already removed
