@@ -257,3 +257,103 @@ def test_eval_run_reports_metrics_without_mail_content(
 def test_eval_run_without_labels() -> None:
     result = runner.invoke(cli.app, ["eval", "run"])
     assert result.exit_code == 2 and "eval label" in result.output
+
+
+# -- eval label: review against the stored prediction -----------------------------------------
+
+
+def triaged(store: Store, *, category: str, rule: str | None = None, tasks: list[str] = ()):  # type: ignore[no-untyped-def, assignment]
+    if rule:
+        row = store_mail(store, mail(subject="Ops notes", sender=PAT, to=[TEAM], cc=[ME]))
+        store.commit_triage(
+            row.id, status="skipped", category=category, triage_json={"prefilter": rule}
+        )
+    else:
+        row = store_mail(store, mail(subject="Q3 revenue figures"))
+        store.commit_triage(
+            row.id,
+            status="done",
+            category=category,
+            triage_json={"triage": {"category": category}},
+            tasks=[NewTask(t, "", "reply", "Alex", None, None) for t in tasks],
+        )
+    return row
+
+
+def label_one(tmp_path: Path, message_id: str, keys: str, *extra: str):  # type: ignore[no-untyped-def]
+    result = runner.invoke(
+        cli.app, ["eval", "label", "--message-id", message_id, *extra], input=keys
+    )
+    assert result.exit_code == 0, result.output
+    labels = load_labels(labels_path(tmp_path / "data" / "evalset"))
+    return result.output, labels.get(message_id)
+
+
+def test_review_enter_confirms_category_and_tasks(db: Store, tmp_path: Path) -> None:
+    row = triaged(db, category="needs_reply", tasks=["Send Q3 revenue figures"])
+    output, label = label_one(tmp_path, row.id, "\n\n")
+    assert "Predicted: needs_reply  (by model)" in output
+    assert "task: Send Q3 revenue figures" in output
+    assert "agreeing too readily inflates recall" in output
+    assert (label.category, label.expected_tasks, label.shown_prediction) == (
+        "needs_reply",
+        ["Send Q3 revenue figures"],
+        "needs_reply",
+    )
+
+
+def test_review_wrong_lets_you_choose(db: Store, tmp_path: Path) -> None:
+    row = triaged(db, category="fyi", rule="cc_only")
+    output, label = label_one(tmp_path, row.id, "n\n1\nCall Pat about notes\n\n")
+    assert "Predicted: fyi  (by rule (cc_only))" in output
+    assert (label.category, label.expected_tasks, label.shown_prediction) == (
+        "needs_reply",
+        ["Call Pat about notes"],
+        "fyi",
+    )
+
+
+def test_review_correct_category_wrong_tasks(db: Store, tmp_path: Path) -> None:
+    row = triaged(db, category="needs_reply", tasks=["Vague task"])
+    _, label = label_one(tmp_path, row.id, "y\nn\nSend northern figures\nSend western figures\n\n")
+    assert label.expected_tasks == ["Send northern figures", "Send western figures"]
+
+
+def test_review_confirm_non_actionable_needs_one_key(db: Store, tmp_path: Path) -> None:
+    row = triaged(db, category="fyi")
+    output, label = label_one(tmp_path, row.id, "x\n\n")
+    assert "Answer y, n, s or q." in output
+    assert (label.category, label.expected_tasks, label.shown_prediction) == ("fyi", [], "fyi")
+
+
+def test_blind_hides_the_prediction(db: Store, tmp_path: Path) -> None:
+    row = triaged(db, category="needs_reply", tasks=["Send Q3 revenue figures"])
+    output, label = label_one(tmp_path, row.id, "3\n", "--blind")
+    assert "Predicted" not in output and "Send Q3 revenue figures" not in output
+    assert (label.category, label.shown_prediction) == ("fyi", None)
+
+
+def test_untriaged_message_is_labelled_blind(db: Store, tmp_path: Path) -> None:
+    row = store_mail(db, mail(subject="Not yet triaged"))
+    output, label = label_one(tmp_path, row.id, "2\nDo the thing\n\n")
+    assert "Predicted" not in output
+    assert (label.category, label.shown_prediction) == ("action_for_me", None)
+
+
+def test_eval_run_reports_blind_recall_separately(
+    fakes: tuple[FakeGraph, FakeModel], db: Store, tmp_path: Path
+) -> None:
+    path = labels_path(tmp_path / "data" / "evalset")
+    hit = store_mail(db, mail(subject="Q3 revenue figures"))
+    miss = store_mail(db, mail(subject="Quarterly party"))  # model says fyi
+    append_label(
+        path, TriageLabel(message_id=hit.id, category="needs_reply", shown_prediction="needs_reply")
+    )
+    append_label(path, TriageLabel(message_id=miss.id, category="needs_reply"))  # blind
+    result = runner.invoke(cli.app, ["eval", "run"])
+    assert (
+        "labels: 1 confirmed against a shown prediction, 1 blind; recall on blind labels only: "
+        "0.000 (1 needs_reply/action_for_me)"
+    ) in result.output
+    saved = json.loads(next((tmp_path / "data" / "evals").glob("triage-*.json")).read_text())
+    assert sorted(c["blind"] for c in saved["cases"]) == [False, True]

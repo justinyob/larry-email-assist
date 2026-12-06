@@ -54,6 +54,7 @@ def run_triage_eval(
     for n, label in enumerate(labels, start=1):
         if progress is not None:
             progress(n, len(labels))
+        blind = label.shown_prediction is None
         row = store.get_message(label.message_id)
         if row is None or row.direction != "in":
             not_found += 1
@@ -61,12 +62,14 @@ def run_triage_eval(
         decision = prefilter(row, owner, patterns)
         if decision is not None:
             source = f"prefilter:{decision.rule}"
-            cases.append(EvalCase(label.message_id, label.category, decision.category, source))
+            cases.append(
+                EvalCase(label.message_id, label.category, decision.category, source, blind=blind)
+            )
             continue
         try:
             result = llm.run(TRIAGE, TriageInput(message=message_input(row)), ref_id="eval")
         except LLMCallFailed:
-            cases.append(EvalCase(label.message_id, label.category, None, "failed"))
+            cases.append(EvalCase(label.message_id, label.category, None, "failed", blind=blind))
             continue
         model = result.model
         cases.append(
@@ -77,6 +80,7 @@ def run_triage_eval(
                 "model",
                 latency_ms=result.latency_ms,
                 attempts=result.attempts,
+                blind=blind,
             )
         )
     return EvalReport(

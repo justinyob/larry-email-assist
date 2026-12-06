@@ -86,7 +86,8 @@ uv run assistant tasks                   # open tasks: requester, subject, age, 
 uv run assistant tasks --all             # include done and dismissed
 uv run assistant done 12                 # close task #12 by hand
 uv run assistant dismiss 12              # not a real task
-uv run assistant eval label              # label stored messages for the eval set (data/evalset/)
+uv run assistant eval label              # confirm or correct stored predictions (data/evalset/)
+uv run assistant eval label --blind      # label without seeing the prediction
 uv run assistant eval run                # triage recall/precision against your labels
 ```
 

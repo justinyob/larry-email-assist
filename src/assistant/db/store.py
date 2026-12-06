@@ -550,6 +550,19 @@ class Store:
         ).fetchall()
         return [TaskRow.from_row(row) for row in rows]
 
+    def tasks_for_message(
+        self,
+        message_id: str,
+        statuses: Sequence[TaskStatus] = ("open", "drafted", "done"),
+    ) -> list[TaskRow]:
+        marks = ",".join("?" * len(statuses))
+        rows = self.conn.execute(
+            f"SELECT * FROM tasks WHERE source_message_id = ? AND status IN ({marks}) "  # noqa: S608
+            "ORDER BY id",
+            (message_id, *statuses),
+        ).fetchall()
+        return [TaskRow.from_row(row) for row in rows]
+
     def list_tasks(
         self, statuses: Sequence[TaskStatus] = ACTIVE_TASK_STATUSES
     ) -> list[TaskListItem]:

@@ -6,7 +6,9 @@ last line for a message wins, so relabelling is just labelling again.
 
 from __future__ import annotations
 
+import json
 import random
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -24,8 +26,33 @@ class TriageLabel(BaseModel):
     message_id: str
     category: Category
     expected_tasks: list[str] = Field(default_factory=list)
+    # The prediction you were shown while labelling; None means you labelled blind. Labels made
+    # before this field existed were blind.
+    shown_prediction: Category | None = None
     labelled_at: str = Field(
         default_factory=lambda: datetime.now(UTC).isoformat(timespec="seconds")
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class StoredPrediction:
+    """What the pipeline already decided for a message, read from SQLite (no model call)."""
+
+    category: Category
+    source: str  # "model" or "rule (<name>)"
+    tasks: list[str]
+
+
+def stored_prediction(store: Store, row: MessageRow) -> StoredPrediction | None:
+    """The stored triage result, or None if the message has no usable one yet."""
+    if row.triage_status not in ("done", "skipped") or row.triage_category not in CATEGORIES:
+        return None
+    info = json.loads(row.triage_json or "{}")
+    source = f"rule ({info['prefilter']})" if "prefilter" in info else "model"
+    return StoredPrediction(
+        category=row.triage_category,  # type: ignore[arg-type]  # checked against CATEGORIES
+        source=source,
+        tasks=[t.title for t in store.tasks_for_message(row.id)],
     )
 
 
