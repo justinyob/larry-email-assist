@@ -29,14 +29,16 @@ from assistant.db.store import (
 )
 from assistant.evals.label import (
     CATEGORIES,
+    StoredPrediction,
     TriageLabel,
     append_label,
     candidates,
     labels_path,
     load_labels,
     render_message,
+    stored_prediction,
 )
-from assistant.evals.metrics import POSITIVE, misses
+from assistant.evals.metrics import POSITIVE, misses, triage_metrics
 from assistant.evals.run import EvalReport, run_triage_eval, write_report
 from assistant.graph.allowlist import ForbiddenGraphRequest
 from assistant.graph.auth import Authenticator, AuthError, build_token_cache
@@ -44,7 +46,7 @@ from assistant.graph.client import GraphClient, GraphError, GraphUser, get_me
 from assistant.graph.mail import GraphMailSource, GraphProtocolError
 from assistant.llm.check import BenchReport, CheckReport, run_bench, run_llm_check
 from assistant.llm.client import LLMCallFailed, LLMClient, LLMUnavailable
-from assistant.llm.schemas import STAGES, Stage
+from assistant.llm.schemas import STAGES, Category, Stage
 from assistant.llm.smoke import SMOKE_IDENTITY
 from assistant.mailbox import DeltaReset
 from assistant.pipeline.prefilter import Owner, compile_patterns
@@ -459,6 +461,60 @@ def dismiss(task_id: TaskId) -> None:
 _MENU = "  ".join(f"{n} {c}" for n, c in enumerate(CATEGORIES, start=1)) + "  s skip  q quit"
 
 
+Choice = Category | Literal["s", "q"]
+
+
+def _ask_category() -> Choice:
+    typer.echo(_MENU)
+    while True:
+        choice = typer.prompt("Category").strip().lower()
+        if choice in {"s", "q"}:
+            return choice  # type: ignore[return-value]
+        if choice.isdigit() and 1 <= int(choice) <= len(CATEGORIES):
+            return CATEGORIES[int(choice) - 1]
+        typer.echo(f"Choose 1-{len(CATEGORIES)}, s or q.")
+
+
+def _ask_tasks() -> list[str]:
+    typer.echo("Expected tasks, one per line; blank line to finish.")
+    tasks: list[str] = []
+    while title := typer.prompt("Task", default="", show_default=False).strip():
+        tasks.append(title)
+    return tasks
+
+
+def _label_blind() -> tuple[Category, list[str]] | Literal["s", "q"]:
+    category = _ask_category()
+    if category in ("s", "q"):
+        return category  # type: ignore[return-value]
+    return category, _ask_tasks() if category in POSITIVE else []  # type: ignore[return-value]
+
+
+def _label_review(pred: StoredPrediction) -> tuple[Category, list[str]] | Literal["s", "q"]:
+    typer.echo(f"Predicted: {pred.category}  (by {pred.source})")
+    for title in pred.tasks:
+        typer.echo(f"  task: {title}")
+    typer.echo("Enter or y: correct   n: wrong   s: skip   q: quit")
+    while (
+        answer := typer.prompt("Correct?", default="y", show_default=False).strip().lower()
+    ) not in {
+        "y",
+        "n",
+        "s",
+        "q",
+    }:
+        typer.echo("Answer y, n, s or q.")
+    if answer in ("s", "q"):
+        return answer  # type: ignore[return-value]
+    if answer == "n":
+        return _label_blind()
+    if pred.category not in POSITIVE:
+        return pred.category, []
+    if pred.tasks and typer.confirm("Tasks right?", default=True):
+        return pred.category, list(pred.tasks)
+    return pred.category, _ask_tasks()
+
+
 @eval_app.command("label")
 def eval_label(
     count: Annotated[int, typer.Option(min=1, help="Messages to label this session.")] = 20,
@@ -466,8 +522,15 @@ def eval_label(
         str | None, typer.Option("--message-id", help="Label (or relabel) one message.")
     ] = None,
     seed: Annotated[int | None, typer.Option(help="Sampling seed.")] = None,
+    blind: Annotated[
+        bool, typer.Option("--blind", help="Hide the stored prediction; choose every category.")
+    ] = False,
 ) -> None:
-    """Show stored inbound messages and record the right category and tasks for each."""
+    """Show stored inbound messages and record the right category and tasks for each.
+
+    By default the stored prediction is shown and Enter confirms it. Seeing it first can bias
+    you toward agreeing, so do some sessions with --blind; `eval run` reports both.
+    """
     settings = _settings()
     path = labels_path(settings.evalset_dir)
     labels = load_labels(path)
@@ -478,32 +541,36 @@ def eval_label(
             rows = [row] if row is not None else []
         else:
             rows = candidates(store, set(labels), count, seed=seed)
+        predictions = {} if blind else {r.id: stored_prediction(store, r) for r in rows}
     finally:
         store.close()
     typer.echo(f"{len(labels)} message(s) labelled so far; {len(rows)} to show.")
+    if not blind:
+        typer.secho(
+            "Predictions are shown. Check each one: agreeing too readily inflates recall. "
+            "Use --blind for some sessions.",
+            fg="yellow",
+        )
     added = 0
     for row in rows:
         typer.echo("=" * 78)
         typer.echo(render_message(row))
         typer.echo("-" * 78)
-        typer.echo(_MENU)
-        while True:
-            choice = typer.prompt("Category").strip().lower()
-            if choice in {"s", "q"} or (choice.isdigit() and 1 <= int(choice) <= len(CATEGORIES)):
-                break
-            typer.echo(f"Choose 1-{len(CATEGORIES)}, s or q.")
-        if choice == "q":
+        pred = predictions.get(row.id)
+        outcome = _label_review(pred) if pred is not None else _label_blind()
+        if outcome == "q":
             break
-        if choice == "s":
+        if outcome == "s":
             continue
-        category = CATEGORIES[int(choice) - 1]
-        expected: list[str] = []
-        if category in POSITIVE:
-            typer.echo("Expected tasks, one per line; blank line to finish.")
-            while title := typer.prompt("Task", default="", show_default=False).strip():
-                expected.append(title)
+        category, expected = outcome  # type: ignore[misc]
         append_label(
-            path, TriageLabel(message_id=row.id, category=category, expected_tasks=expected)
+            path,
+            TriageLabel(
+                message_id=row.id,
+                category=category,
+                expected_tasks=expected,
+                shown_prediction=pred.category if pred is not None else None,
+            ),
         )
         added += 1
     typer.echo(f"Saved {added} label(s) to {path}.")
@@ -533,6 +600,15 @@ def _print_eval(report: EvalReport, saved: str) -> None:
             typer.echo(f"  {label:<14} {row}")
     missed = misses(report.cases)
     typer.echo(f"missed asks: {len(missed)} (message ids in the report file)")
+    blind = [c for c in report.cases if c.blind]
+    if len(blind) < len(report.cases):
+        b = triage_metrics(blind)
+        recall = "-" if b.recall is None else f"{b.recall:.3f}"
+        typer.echo(
+            f"labels: {len(report.cases) - len(blind)} confirmed against a shown prediction, "
+            f"{len(blind)} blind; recall on blind labels only: {recall} "
+            f"({b.positives} needs_reply/action_for_me)"
+        )
     typer.echo(f"report: {saved}")
 
 

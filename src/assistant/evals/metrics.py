@@ -27,6 +27,7 @@ class EvalCase:
     source: str  # "model", "prefilter:<rule>" or "failed"
     latency_ms: int | None = None
     attempts: int | None = None
+    blind: bool = True  # labelled without seeing a prediction
 
 
 @dataclass(frozen=True, slots=True)

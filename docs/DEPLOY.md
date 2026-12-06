@@ -243,11 +243,25 @@ uv run assistant eval label --count 25    # repeat until 60-100 messages are lab
 uv run assistant eval run
 ```
 
-`eval label` shows one stored message at a time. Type 1 to 5 for the right category, then for
-`needs_reply` and `action_for_me` type the tasks you'd expect, one per line, blank line to
-finish. `s` skips, `q` quits; labels are saved as you go. Label what you would want, not what
-the tool did. Include some mail where you're only on CC, and some automated mail, so the
-prefilter is measured too.
+`eval label` shows one stored message at a time, with what the pipeline predicted for it (the
+category, whether a rule or the model decided, and any extracted tasks). Press Enter if it's
+right. For `needs_reply` and `action_for_me` it then asks whether the tasks are right; Enter
+keeps them. Type `n` if the prediction is wrong, then 1 to 5 for the right category and, for
+the two actionable categories, the tasks you'd expect, one per line, blank line to finish. `s`
+skips, `q` quits; labels are saved as you go. Messages not yet triaged go straight to choosing
+a category.
+
+Seeing the prediction first makes it easy to agree with a wrong one, and a missed ask the model
+called `fyi` is exactly what the eval exists to catch. So check each prediction, not just the
+subject line, and do some sessions blind:
+
+```powershell
+uv run assistant eval label --count 25 --blind   # no prediction shown; choose every category
+```
+
+`eval run` reports recall on blind labels separately. If it is clearly lower than overall
+recall, the confirmed labels are being too generous. Include some mail where you're only on CC,
+and some automated mail, so the prefilter is measured too.
 
 `eval run` runs the prefilter and the triage model on every labelled message and prints recall,
 precision, schema-valid rate and median seconds against the plan's targets (recall 0.95 or
