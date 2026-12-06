@@ -574,6 +574,36 @@ def test_task_closed_by_hand_is_not_refreshed(env: Env) -> None:
     assert len(env.model.stage_calls("draft")) == 1
 
 
+def test_closing_a_task_by_hand_keeps_its_local_draft_out_of_outlook(env: Env) -> None:
+    _, (t,) = request(env, (FIGURES, "reply"))
+    env.run(outlook=False)
+    draft = only_draft(env)
+    env.store.close_task(t.id, "dismissed", "approve in the portal")
+    assert env.store.get_draft_status(draft.id) == "abandoned"
+    assert env.run().pushed == 0
+    assert env.graph.writes() == []
+
+
+def test_closing_one_task_keeps_a_shared_local_draft_for_the_other(env: Env) -> None:
+    _, (figures, _) = request(env, (FIGURES, "reply"), (RENEWAL, "reply"))
+    env.run(outlook=False)
+    draft = only_draft(env)
+    env.store.close_task(figures.id, "done", "answered on the phone")
+    assert env.store.get_draft_status(draft.id) == "created"
+    assert env.run().pushed == 1
+
+
+def test_closing_a_task_leaves_its_outlook_draft_alone(env: Env) -> None:
+    _, (t,) = request(env, (FIGURES, "reply"))
+    env.run()
+    draft = only_draft(env)
+    env.store.close_task(t.id, "done", "closed by hand")
+    assert env.store.get_draft_status(draft.id) == "created"  # the tool cannot delete it
+    follow_up(env)
+    assert env.run().refreshed == 0
+    assert len(env.graph.writes()) == 2
+
+
 # -- Phase 2 link ----------------------------------------------------------------------------
 
 

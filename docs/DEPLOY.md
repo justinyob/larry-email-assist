@@ -405,6 +405,26 @@ questions. The model name stays hidden. Score each draft as if you were about to
 real rewrite of part of it, and 1 to 2 is not usable. Rate at least 20. `--summary` prints
 metrics and counts only, so it's safe to paste back.
 
+### After the first ratings: approval requests (2026-12-06)
+
+The first `eval rate` session showed drafts written for approval requests from a help-desk
+portal. Approving there means clicking the portal link or an Approve button whose prefilled
+email carries a token, so a written reply does nothing and must not be drafted. Rate such
+drafts 1. The extract prompt (`extract.v2`) now marks those tasks `action`, which never get a
+draft. Tasks extracted before the change keep their kind, so close them by hand:
+
+```powershell
+git pull
+uv run assistant llm-check --stage extract     # must end with PASS: 20 runs per stage
+uv run assistant tasks                         # find the approval tasks that have a draft line
+uv run assistant done <id>                     # once you have approved it in the portal
+uv run assistant dismiss <id>                  # or, if it needs nothing from you
+```
+
+Closing a task this way also drops its local draft, so it never reaches Outlook. Do this
+before step 10d. A draft already written to Outlook stays there (the tool can't delete):
+delete it yourself. Ratings already given stay valid; don't restart `eval rate`.
+
 ### 10d. Turn on Outlook, one draft first
 
 In `.env`:
@@ -478,5 +498,6 @@ PLAN.md are ticked from those results and from `eval rate --summary`.
 | `HTTP 403` on `createReplyAll` (in `tasks`, `draft: #N failed`) | `Mail.ReadWrite` is not consented. Run `uv run assistant whoami`, approve, then `uv run assistant run --once --retry-errors`. |
 | `tasks` warns that drafts failed | The model returned invalid JSON twice, or Outlook refused a write. `tasks` shows the reason under the task. `uv run assistant run --once --retry-errors` retries them. |
 | `tasks` says `edited by you` for a draft you didn't touch | Outlook changed the draft's version on its own. The draft is safe but no longer updated. Report it. `redraft <id>` won't overwrite it either: delete the draft, then run `redraft <id>`. |
+| A draft answers an approval request (approve by link or button) | Rate it 1 and close the task with `done` or `dismiss`, which drops a local draft. New approval mail is extracted as `action` and gets no draft (`extract.v2`). |
 | A task never gets a new draft after you deleted or sent its draft | Intended: a task is drafted automatically once. `uv run assistant redraft <id>`. |
 | `Refused PATCH ... draft this tool created` | The allow-list blocked an update to a draft the tool did not create. Nothing was sent. |
