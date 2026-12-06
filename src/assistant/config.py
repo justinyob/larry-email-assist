@@ -47,9 +47,17 @@ def is_loopback_url(url: str) -> bool:
         return False
 
 
-# Sender addresses that mark a message as automated (prefilter). Matched case-insensitively
-# with re.search against the full address. Override with ASSISTANT_AUTOMATED_SENDER_PATTERNS.
-DEFAULT_AUTOMATED_SENDER_PATTERNS: tuple[str, ...] = (
+# Senders whose mail never needs action, skipped by the prefilter as `automated` without a
+# model call. Matched case-insensitively with re.search against the full address.
+#
+# Empty by default: the first triage eval (2026-12-06) found workflow systems that assign work,
+# request approvals or warn of expiry sending from no-reply and notification addresses, and a
+# sender rule cannot tell those from noise. The model judges all such mail instead (triage.v2).
+# List only senders that are pure noise, e.g. a newsletter.
+DEFAULT_AUTOMATED_SENDER_PATTERNS: tuple[str, ...] = ()
+
+# Typical noise patterns, for reference and tests. Too broad to use as a default (see above).
+EXAMPLE_AUTOMATED_SENDER_PATTERNS: tuple[str, ...] = (
     r"^[^@]*(no[-_.]?reply|do[-_.]?not[-_.]?reply)[^@]*@",
     r"^(notifications?|notify|alerts?|mailer-daemon|postmaster|bounces?)([-+._][^@]*)?@",
 )
@@ -96,7 +104,8 @@ class Settings(BaseSettings):
 
     # Other addresses that are you (comma-separated), in addition to user_email and /me.
     user_aliases: Annotated[list[str], NoDecode] = Field(default_factory=list)
-    # JSON list of regexes; see DEFAULT_AUTOMATED_SENDER_PATTERNS.
+    # JSON list of regexes for senders that never need action.
+    # See DEFAULT_AUTOMATED_SENDER_PATTERNS.
     automated_sender_patterns: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: list(DEFAULT_AUTOMATED_SENDER_PATTERNS)
     )

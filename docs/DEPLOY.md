@@ -272,6 +272,33 @@ If recall is below target, the confusion lines show where the misses went. A mis
 from a prefilter rule means the CC rule or a sender pattern is too broad; a miss from the model
 points at the triage prompt.
 
+### After the first eval: workflow mail (2026-12-06)
+
+The first eval missed three asks, all from workflow systems that assign work from no-reply
+addresses. The automated-sender rule skipped them before the model saw them. Automated senders
+are no longer skipped by default, and the triage prompt (`triage.v2`) now says that system mail
+assigning a task, asking for an approval or review, or warning of an expiry is
+`action_for_me`.
+
+After pulling this change, send the mail the old rule skipped back through the model, then
+measure again with the same labels:
+
+```powershell
+git pull
+uv run assistant run --once --requeue-rule automated
+uv run assistant eval run
+```
+
+The `run` line reports how many messages were re-queued. Expect more model calls than before
+(about 2 s per automated email), and possibly a few more false tasks from notifications. The
+plan accepts that trade: recall outranks precision.
+
+If one sender is pure noise (a newsletter, say), list it in `.env` so it skips the model again:
+
+```
+ASSISTANT_AUTOMATED_SENDER_PATTERNS=["^newsletter@example\\.com$"]
+```
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |

@@ -8,6 +8,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from enum import StrEnum
 from typing import Annotated, Literal
 
 import httpx
@@ -280,6 +281,12 @@ def _fail(exc: Exception, code: int = 1) -> typer.Exit:
     return typer.Exit(code)
 
 
+class PrefilterRuleName(StrEnum):
+    automated = "automated"
+    cc_only = "cc_only"
+    meeting = "meeting"
+
+
 DeviceCode = Annotated[
     bool, typer.Option("--device-code", help="Sign in with a device code instead of a browser.")
 ]
@@ -335,6 +342,13 @@ def run(
     retry_errors: Annotated[
         bool, typer.Option("--retry-errors", help="Re-queue messages whose triage failed.")
     ] = False,
+    requeue_rule: Annotated[
+        PrefilterRuleName | None,
+        typer.Option(
+            "--requeue-rule",
+            help="Re-triage messages this prefilter rule skipped (e.g. after narrowing it).",
+        ),
+    ] = None,
     device_code: DeviceCode = False,
 ) -> None:
     """Sync, triage and extract tasks every poll interval (Ctrl+C to stop)."""
@@ -367,6 +381,7 @@ def run(
                     settings.poll_interval_s,
                     max_cycles=1 if once else None,
                     retry_errors=retry_errors,
+                    requeue_rule=requeue_rule.value if requeue_rule else None,
                     on_cycle=_print_cycle,
                 )
             finally:

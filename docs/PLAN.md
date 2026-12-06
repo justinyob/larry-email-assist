@@ -316,7 +316,7 @@ Rules run before the model and skip the LLM entirely when they match.
 
 - Sent by you: stored as `out`, never triaged.
 - Meeting invites and responses: category `meeting`, skipped.
-- Senders matching no-reply and notification patterns from config: category `automated`, skipped.
+- Senders matching no-reply and notification patterns from config: category `automated`, skipped. **Changed 2026-12-06:** the default list is empty. The first triage eval found workflow systems assigning work from no-reply addresses (all three misses), so the model now judges that mail, with prompt `triage.v2`. List only senders that never need action.
 - You are only on CC and not named in the body: category `fyi`, skipped.
 
 **Build: triage and extraction**

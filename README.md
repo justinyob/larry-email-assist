@@ -82,6 +82,7 @@ uv run assistant sync                    # fetch new mail once (no model calls)
 uv run assistant run                     # loop: sync, triage, extract tasks; every 120 s
 uv run assistant run --once              # one cycle
 uv run assistant run --once --retry-errors   # also re-queue messages whose triage failed
+uv run assistant run --once --requeue-rule automated   # re-triage mail a prefilter rule skipped
 uv run assistant tasks                   # open tasks: requester, subject, age, Outlook link
 uv run assistant tasks --all             # include done and dismissed
 uv run assistant done 12                 # close task #12 by hand
@@ -97,8 +98,10 @@ How Phase 1 works:
   `ASSISTANT_BACKFILL_DAYS` (14) days. Each page commits on its own, and the delta link is stored
   with the last page, so a crash replays pages harmlessly. Deleted or moved-out messages are
   flagged `removed`, never deleted. An expired delta link triggers a full resync.
-- **Prefilter** skips the model for mail you sent, meeting messages, automated senders, and
-  mail where you are only on CC and not named in the body.
+- **Prefilter** skips the model for mail you sent, meeting messages, and mail where you are only
+  on CC and not named in the body. Automated senders are *not* skipped by default: workflow
+  systems assign work from no-reply addresses, so the model judges them (prompt `triage.v2`).
+  `ASSISTANT_AUTOMATED_SENDER_PATTERNS` can list senders that never need action.
 - **Triage** runs on everything else. `needs_reply` and `action_for_me` go on to **extraction**,
   which sees the last three thread messages and the thread's open tasks and returns only new
   tasks. If it finds none in a thread with no open tasks, a generic "Reply: subject" task is

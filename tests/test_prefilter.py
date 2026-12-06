@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from assistant.config import DEFAULT_AUTOMATED_SENDER_PATTERNS, Settings
+from assistant.config import EXAMPLE_AUTOMATED_SENDER_PATTERNS, Settings
 from assistant.db.store import Store
 from assistant.mailbox import EmailAddress
 from assistant.pipeline.prefilter import Owner, compile_patterns, is_automated, prefilter
@@ -13,7 +13,8 @@ from tests.builders import ALEX, ME, PAT, TEAM, mail, store_mail
 OWNER = Owner.build(
     ["jordan.sample@example.com", "JSample@example.com"], ["Jordan Sample", None, ""]
 )
-PATTERNS = compile_patterns(DEFAULT_AUTOMATED_SENDER_PATTERNS)
+# Rule mechanics are tested with the example list; production default is empty.
+PATTERNS = compile_patterns(EXAMPLE_AUTOMATED_SENDER_PATTERNS)
 
 
 def decide(store: Store, **kwargs: object):  # type: ignore[no-untyped-def]
@@ -85,6 +86,14 @@ def test_automated_senders(store: Store, address: str) -> None:
 )
 def test_people_are_not_automated(store: Store, address: str) -> None:
     assert decide(store, sender=EmailAddress(name="Person", address=address)) is None
+
+
+def test_by_default_no_sender_is_skipped_as_automated(store: Store) -> None:
+    """Workflow systems assign work from no-reply addresses, so the model must see them."""
+    patterns = compile_patterns(Settings().automated_sender_patterns)
+    sender = EmailAddress(name="Approvals", address="no-reply@workflow.example.com")
+    row = store_mail(store, mail(sender=sender, subject="Approval needed"))
+    assert prefilter(row, OWNER, patterns) is None
 
 
 def test_patterns_come_from_config(monkeypatch: pytest.MonkeyPatch) -> None:

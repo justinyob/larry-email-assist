@@ -475,6 +475,21 @@ class Store:
             "UPDATE messages SET triage_status = 'pending' WHERE triage_status = 'error'"
         ).rowcount
 
+    def requeue_prefiltered(self, rule: str) -> int:
+        """Send messages a prefilter rule skipped back to the triage queue.
+
+        For when a rule turns out to be too broad. Removed messages stay skipped.
+        """
+        return self.conn.execute(
+            """
+            UPDATE messages
+            SET triage_status = 'pending', triage_category = NULL, triage_json = NULL
+            WHERE triage_status = 'skipped' AND removed = 0 AND direction = 'in'
+              AND json_extract(triage_json, '$.prefilter') = ?
+            """,
+            (rule,),
+        ).rowcount
+
     def triage_status_counts(self) -> dict[str, int]:
         rows = self.conn.execute(
             "SELECT triage_status, COUNT(*) AS n FROM messages WHERE direction = 'in' "

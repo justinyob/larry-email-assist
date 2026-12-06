@@ -53,7 +53,7 @@ class Runner:
         self._clock = clock
         self._sleep = sleep
 
-    def cycle(self, *, retry_errors: bool = False) -> CycleResult:
+    def cycle(self, *, retry_errors: bool = False, requeue_rule: str | None = None) -> CycleResult:
         since = self._clock() - self._backfill
         synced: list[FolderSyncResult] = []
         sync_error: str | None = None
@@ -62,7 +62,7 @@ class Runner:
         except (GraphError, GraphProtocolError, DeltaReset, httpx.TransportError) as exc:
             sync_error = f"{type(exc).__name__}: {exc}"
             log.warning("sync failed: %s", sync_error)
-        triage = self._processor.run(retry_errors=retry_errors)
+        triage = self._processor.run(retry_errors=retry_errors, requeue_rule=requeue_rule)
         return CycleResult(synced, sync_error, triage)
 
     def run(
@@ -71,11 +71,15 @@ class Runner:
         *,
         max_cycles: int | None = None,
         retry_errors: bool = False,
+        requeue_rule: str | None = None,
         on_cycle: Callable[[CycleResult], None] | None = None,
     ) -> None:
         cycles = 0
         while True:
-            result = self.cycle(retry_errors=retry_errors and cycles == 0)
+            first = cycles == 0
+            result = self.cycle(
+                retry_errors=retry_errors and first, requeue_rule=requeue_rule if first else None
+            )
             cycles += 1
             if on_cycle is not None:
                 on_cycle(result)

@@ -181,10 +181,20 @@ def test_synthetic_inputs_use_reserved_domains_only() -> None:
                 ), address
 
 
+LATEST_PROMPT = {"triage": 2, "extract": 1, "resolve": 1, "plan_research": 1, "draft": 1}
+
+
+def test_older_prompt_versions_stay_loadable() -> None:
+    v1 = load_prompt("triage", 1)
+    v2 = load_prompt("triage")
+    assert (v1.id, v2.id) == ("triage.v1", "triage.v2")
+    assert "can still assign work" in v2.text and "can still assign work" not in v1.text
+
+
 @pytest.mark.parametrize("stage", STAGES)
 def test_prompt_files_render_with_identity_only(stage: str) -> None:
     prompt = load_prompt(stage)  # type: ignore[arg-type]
-    assert prompt.id == f"{stage}.v1"
+    assert prompt.id == f"{stage}.v{LATEST_PROMPT[stage]}"
     text = render_system(
         prompt, UserIdentity(name="Jordan Sample", email="j@example.com", role="Ops")
     )

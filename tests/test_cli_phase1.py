@@ -76,7 +76,7 @@ def test_run_once_twice_second_makes_zero_llm_calls(fakes: tuple[FakeGraph, Fake
     _, model = fakes
     first = runner.invoke(cli.app, ["run", "--once"])
     assert first.exit_code == 0, first.output
-    assert "triage: 2 by model, 3 by rule, 2 task(s)" in first.output
+    assert "triage: 3 by model, 2 by rule, 2 task(s)" in first.output
     calls_after_first = len(model.calls)
 
     # Round 2 brings one follow-up, so a third run is the one with no new mail.
@@ -357,3 +357,26 @@ def test_eval_run_reports_blind_recall_separately(
     ) in result.output
     saved = json.loads(next((tmp_path / "data" / "evals").glob("triage-*.json")).read_text())
     assert sorted(c["blind"] for c in saved["cases"]) == [False, True]
+
+
+def test_run_requeue_rule_retriages_mail_the_old_rule_skipped(
+    fakes: tuple[FakeGraph, FakeModel], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from assistant.config import EXAMPLE_AUTOMATED_SENDER_PATTERNS
+
+    graph, model = fakes
+    monkeypatch.setenv(
+        "ASSISTANT_AUTOMATED_SENDER_PATTERNS", json.dumps(EXAMPLE_AUTOMATED_SENDER_PATTERNS)
+    )
+    first = runner.invoke(cli.app, ["run", "--once"])
+    assert "2 by model, 3 by rule" in first.output  # the no-reply build mail was skipped
+
+    monkeypatch.delenv("ASSISTANT_AUTOMATED_SENDER_PATTERNS")
+    del graph.pages[("inbox", "inbox-round-1")]  # next round: no changes
+    again = runner.invoke(cli.app, ["run", "--once", "--requeue-rule", "automated"])
+    assert again.exit_code == 0, again.output
+    assert "triage: 1 by model, 0 by rule, 0 task(s), 1 re-queued" in again.output
+    assert model.stage_calls("triage")[-1].payload["message"]["subject"] == "Build 1234 passed"
+
+    bad = runner.invoke(cli.app, ["run", "--once", "--requeue-rule", "nonsense"])
+    assert bad.exit_code == 2
