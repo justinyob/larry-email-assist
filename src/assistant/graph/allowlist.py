@@ -86,6 +86,14 @@ RULES: tuple[Rule, ...] = (
         "mail folder delta",
         write=False,
     ),
+    # Messages in one folder (Phase 3: tagged drafts in Drafts, after a crash). Next links may
+    # use OData key syntax, like delta links.
+    _rule(
+        "GET",
+        rf"/me/mailFolders(?:/{_ID}|\('{_ID}'\))/messages",
+        "list folder messages",
+        write=False,
+    ),
     _rule("GET", rf"/me/messages/{_ID}", "get message", write=False),
     _rule("POST", r"/search/query", "search query (read)", write=False),
     # Writes (CLAUDE.md allow-list).
@@ -112,7 +120,7 @@ class CheckedRequest:
 
 
 def no_owned_drafts(_draft_id: str) -> bool:
-    """Default ownership check: this tool owns no drafts (true until Phase 3)."""
+    """Default ownership check: owns nothing. The CLI passes `Store.owns_draft` instead."""
     return False
 
 

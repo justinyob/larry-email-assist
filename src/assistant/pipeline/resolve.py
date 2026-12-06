@@ -14,6 +14,10 @@ For each outbound message on the resolve queue, oldest first:
 Only a `yes` verdict closes a task, for every task kind: silence never closes one, and a
 promise to act is `partial` (resolve.v2 prompt).
 
+Drafts (Phase 3) cover every reply task in a conversation through `draft_tasks`. A sent draft
+is matched by its immutable id or its text; a draft is abandoned only once no task it covers
+is still active, and tasks left without a live draft go back from drafted to open.
+
 Failure handling mirrors triage: llama-server down pauses the batch and leaves messages
 pending; invalid output after the client's retry marks the message `error` (retried with
 `run --retry-errors`). Pairs judged before the error stay judged.

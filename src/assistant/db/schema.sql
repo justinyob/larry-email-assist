@@ -1,4 +1,4 @@
--- Assistant state. Schema version 3 (PRAGMA user_version); see MIGRATIONS in store.py.
+-- Assistant state. Schema version 4 (PRAGMA user_version); see MIGRATIONS in store.py.
 -- Every pipeline stage reads its work queue from a status column, so a crash resumes cleanly.
 -- Applied by store.apply_schema(); safe to run more than once.
 
@@ -55,21 +55,49 @@ CREATE TABLE IF NOT EXISTS tasks (
   resolution_note         TEXT,
   todo_task_id            TEXT,
   created_at              TEXT NOT NULL,
-  updated_at              TEXT NOT NULL
+  updated_at              TEXT NOT NULL,
+  redraft_requested       INTEGER NOT NULL DEFAULT 0  -- v4: `assistant redraft` or
+                                           -- `run --retry-errors` asked for a new draft
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_conv ON tasks(conversation_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
 
+-- One reply draft per conversation (v4), covering every open reply task in it (draft_tasks).
+-- task_id is the first task covered, kept from v3. A draft is live while creating, created or
+-- stale; at most one live draft per conversation (idx_drafts_live_conv).
 CREATE TABLE IF NOT EXISTS drafts (
-  id              INTEGER PRIMARY KEY,
-  task_id         INTEGER NOT NULL REFERENCES tasks(id),
-  graph_draft_id  TEXT,
-  body_text       TEXT NOT NULL,
-  open_questions  TEXT,                    -- JSON list
-  model           TEXT NOT NULL,
-  status          TEXT NOT NULL DEFAULT 'created',  -- created | stale | sent | abandoned
-  created_at      TEXT NOT NULL
+  id                   INTEGER PRIMARY KEY,
+  task_id              INTEGER NOT NULL REFERENCES tasks(id),
+  graph_draft_id       TEXT,               -- Outlook draft id (immutable); NULL while local only
+  body_text            TEXT NOT NULL,      -- our text, without the quoted thread
+  open_questions       TEXT,               -- JSON list
+  model                TEXT NOT NULL,
+  status               TEXT NOT NULL DEFAULT 'created',
+                                           -- creating | created | stale | sent | abandoned
+                                           -- | failed. creating: a createReplyAll may have
+                                           -- been sent and the body PATCH is not done yet.
+  created_at           TEXT NOT NULL,
+  conversation_id      TEXT,               -- v4 columns from here
+  reply_to_message_id  TEXT,               -- the message the Outlook draft replies to
+  based_on_message_id  TEXT,               -- newest inbound message the text accounts for
+  quoted_html          TEXT,               -- body HTML from createReplyAll: the native quote
+  change_key           TEXT,               -- after our last PATCH; differs once you edit it
+  updated_at           TEXT,
+  prompt               TEXT,
+  user_edited          INTEGER NOT NULL DEFAULT 0,
+  note                 TEXT                -- why it failed, was abandoned or did not refresh
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_drafts_graph_id ON drafts(graph_draft_id)
+  WHERE graph_draft_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_drafts_live_conv ON drafts(conversation_id)
+  WHERE status IN ('creating', 'created', 'stale');
+
+CREATE TABLE IF NOT EXISTS draft_tasks (
+  draft_id  INTEGER NOT NULL REFERENCES drafts(id),
+  task_id   INTEGER NOT NULL REFERENCES tasks(id),
+  PRIMARY KEY (draft_id, task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_draft_tasks_task ON draft_tasks(task_id);
 
 CREATE TABLE IF NOT EXISTS research_hits (
   id           INTEGER PRIMARY KEY,

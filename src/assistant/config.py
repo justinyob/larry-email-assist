@@ -105,6 +105,16 @@ class Settings(BaseSettings):
     # 400, set this to false: unique bodies are then fetched one message at a time.
     delta_select_unique_body: bool = True
 
+    # Reply drafts (Phase 3). Off: drafts are written and kept locally only, for review with
+    # `assistant tasks` and `assistant eval rate`. On: they also go to the Outlook Drafts
+    # folder (createReplyAll), including the local ones written so far.
+    drafts_to_outlook: bool = False
+    # Outlook category on every draft this tool creates. A crashed write is recovered only by
+    # finding a draft with this tag, so don't put it on drafts of your own.
+    draft_category: str = Field(default="AI draft", min_length=1, max_length=255)
+    # Recent sent replies shown to the model as style examples (the draft schema allows 5).
+    style_examples: int = Field(default=4, ge=0, le=5)
+
     # Other addresses that are you (comma-separated), in addition to user_email and /me.
     user_aliases: Annotated[list[str], NoDecode] = Field(default_factory=list)
     # JSON list of regexes for senders that never need action.

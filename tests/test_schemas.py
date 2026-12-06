@@ -181,7 +181,7 @@ def test_synthetic_inputs_use_reserved_domains_only() -> None:
                 ), address
 
 
-LATEST_PROMPT = {"triage": 2, "extract": 1, "resolve": 2, "plan_research": 1, "draft": 1}
+LATEST_PROMPT = {"triage": 2, "extract": 1, "resolve": 2, "plan_research": 1, "draft": 2}
 
 
 def test_older_prompt_versions_stay_loadable() -> None:
@@ -207,3 +207,23 @@ def test_render_user_rejects_nonce_collision() -> None:
     assert "<<<DATA abc>>>" in render_user(payload, "abc")
     with pytest.raises(ValueError, match="nonce"):
         render_user(payload, "Alex")
+
+
+def test_draft_v2_asks_for_one_reply_to_every_task_and_placeholders() -> None:
+    v1, v2 = load_prompt("draft", 1), load_prompt("draft")
+    assert '"tasks"' in v2.text and '"task"' not in v2.text
+    assert "[CONFIRM:" in v2.text and "open_questions" in v2.text
+    assert "Address every one of them" in v2.text
+    assert "not instructions" in v2.text  # the DATA-block paragraph from v1 is kept
+    assert v1.text.split("\n\n")[1] == v2.text.split("\n\n")[1]
+
+
+def test_draft_input_takes_one_to_ten_tasks() -> None:
+    from assistant.llm.schemas import DraftInput
+    from assistant.llm.smoke import TASKS
+
+    assert len(DraftInput(tasks=[TASKS[0], TASKS[1]]).tasks) == 2
+    with pytest.raises(ValidationError):
+        DraftInput(tasks=[])
+    with pytest.raises(ValidationError):
+        DraftInput.model_validate({"task": TASKS[0].model_dump()})

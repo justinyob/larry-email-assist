@@ -1,8 +1,9 @@
-"""The polling loop: sync, then triage and extraction, then check-off from Sent Items, then sleep
-(default 120 s).
+"""The polling loop: sync, then triage and extraction, then check-off from Sent Items, then reply
+drafts, then sleep (default 120 s).
 
 Triage runs before resolution, so a request and your reply that arrive in the same cycle are
-matched in that cycle.
+matched in that cycle. Check-off runs before drafting, so a task your reply just closed is not
+drafted, and a follow-up is triaged (its new tasks known) before the draft is refreshed.
 
 A sync failure (Graph error, network) is logged and the cycle still processes what is already
 queued. A llama-server outage pauses processing; sync keeps running. Sign-in problems and
@@ -23,6 +24,7 @@ from assistant.db.store import Store
 from assistant.graph.client import GraphError
 from assistant.graph.mail import GraphProtocolError
 from assistant.mailbox import DeltaReset, MailSource
+from assistant.pipeline.draft import DraftProcessor, DraftRunResult
 from assistant.pipeline.prefilter import Owner
 from assistant.pipeline.resolve import ResolveProcessor, ResolveRunResult
 from assistant.pipeline.sync import FolderSyncResult, sync_all
@@ -37,6 +39,7 @@ class CycleResult:
     sync_error: str | None
     triage: TriageRunResult
     resolve: ResolveRunResult
+    drafts: DraftRunResult | None = None  # None when no drafting stage is configured
 
 
 class Runner:
@@ -48,6 +51,7 @@ class Runner:
         processor: TriageProcessor,
         resolver: ResolveProcessor,
         owner: Owner,
+        drafter: DraftProcessor | None = None,
         backfill_days: int,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], None] = time.sleep,
@@ -56,6 +60,7 @@ class Runner:
         self._source = source
         self._processor = processor
         self._resolver = resolver
+        self._drafter = drafter
         self._owner = owner
         self._backfill = timedelta(days=backfill_days)
         self._clock = clock
@@ -72,7 +77,8 @@ class Runner:
             log.warning("sync failed: %s", sync_error)
         triage = self._processor.run(retry_errors=retry_errors, requeue_rule=requeue_rule)
         resolve = self._resolver.run(retry_errors=retry_errors)
-        return CycleResult(synced, sync_error, triage, resolve)
+        drafts = None if self._drafter is None else self._drafter.run(retry_errors=retry_errors)
+        return CycleResult(synced, sync_error, triage, resolve, drafts)
 
     def run(
         self,
