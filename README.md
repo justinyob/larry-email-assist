@@ -5,8 +5,8 @@ incoming asks into a to-do list, and drafts replies for review. All inference ru
 `llama-server`, so no mail content reaches a cloud model. The build plan and source of truth is
 [docs/PLAN.md](docs/PLAN.md).
 
-**Status:** Phase 1 (read-only sync of Inbox and Sent Items, prefilter, triage and task
-extraction, task list, triage eval). Phase 0 is done.
+**Status:** Phases 0 and 1 are done (read-only sync of Inbox and Sent Items, prefilter, triage
+and task extraction, task list, triage eval). Next: Phase 2, check-off from Sent Items.
 
 ## Safety properties
 
