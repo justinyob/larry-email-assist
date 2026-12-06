@@ -425,6 +425,25 @@ Closing a task this way also drops its local draft, so it never reaches Outlook.
 before step 10d. A draft already written to Outlook stays there (the tool can't delete):
 delete it yourself. Ratings already given stay valid; don't restart `eval rate`.
 
+### Clearing the backfill (2026-12-06)
+
+The first sync turned 14 days of mail into tasks: 253 open or drafted on the work machine, 214
+of them over two days old. Before turning on Outlook, clear what is no longer live, so that only
+current threads get drafts there. Each command first shows how many tasks it will dismiss and
+asks; it prints counts only, and drops the local drafts of the tasks it closes.
+
+```powershell
+uv run assistant dismiss --before 2026-12-04 --kind action          # old action tasks first
+uv run assistant tasks                                               # look at what is left
+uv run assistant dismiss --before 2026-12-04                         # then the rest, if none is live
+uv run assistant dismiss 12 40 41                                    # or pick tasks by number
+uv run assistant done 7 9                                            # tasks you have handled
+```
+
+The date is a local calendar day: `--before 2026-12-04` keeps mail from 4 December on.
+`assistant reopen <id>` brings back a task dismissed by mistake. Drafts of dismissed tasks stay
+available to `eval rate`, and ratings already given are kept.
+
 ### 10d. Turn on Outlook, one draft first
 
 In `.env`:
