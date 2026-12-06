@@ -6,7 +6,8 @@ incoming asks into a to-do list, and drafts replies for review. All inference ru
 [docs/PLAN.md](docs/PLAN.md).
 
 **Status:** Phases 0 and 1 are done (read-only sync of Inbox and Sent Items, prefilter, triage
-and task extraction, task list, triage eval). Next: Phase 2, check-off from Sent Items.
+and task extraction, task list, triage eval). Phase 2 (check-off from Sent Items) is built and
+waiting for its resolver eval on the work machine.
 
 ## Safety properties
 
@@ -18,7 +19,8 @@ and task extraction, task list, triage eval). Next: Phase 2, check-off from Sent
 - The LLM client only talks to a loopback URL. Mail content goes only in the user turn,
   JSON-encoded inside nonce-tagged `DATA` markers. It never goes in a system prompt.
 - `data/` (database, token cache, logs), `models/` and `.env` are git-ignored.
-- Phase 1 is read-only: the token has `Mail.Read` only, and the sync issues GET requests only.
+- Phases 1 and 2 are read-only against Microsoft 365: the token has `Mail.Read` only, and the
+  sync issues GET requests only. Check-off changes local task state, nothing in the mailbox.
 
 ## Setup
 
@@ -92,6 +94,16 @@ uv run assistant eval label --blind      # label without seeing the prediction
 uv run assistant eval run                # triage recall/precision against your labels
 ```
 
+Phase 2:
+
+```sh
+uv run assistant run --once              # the cycle now also checks your sent replies
+uv run assistant reopen 12               # undo a wrong closure (logged for the resolve eval)
+uv run assistant reopen 12 --verdict no  # ...when the reply did not address the task at all
+uv run assistant eval label --stage resolve   # confirm or correct the resolver's verdicts
+uv run assistant eval run --stage resolve     # resolver verdict accuracy against your labels
+```
+
 How Phase 1 works:
 
 - **Sync** runs a Graph delta query per folder (Inbox, Sent Items). The first sync fetches
@@ -111,9 +123,30 @@ How Phase 1 works:
   `error` and wait for `--retry-errors`; a run with no new mail makes no model calls.
 - If llama-server is down, processing pauses and sync keeps going.
 
-**Sharing output with Claude Code.** `sync`, `run` and `eval run` print counts, ids and metrics
-only, never mail content. `tasks` and `eval label` show subjects, names and bodies: don't paste
-them anywhere.
+How Phase 2 works (`pipeline/resolve.py`):
+
+- Each cycle runs sync, triage, then **check-off**. A reply and the request it answers that
+  arrive in the same cycle are matched in that cycle.
+- Each new message in Sent Items is matched to the open or drafted tasks in its conversation
+  whose request arrived *before* the reply was sent. No match means no model call. Copies of
+  your own mail in the Inbox and meeting accept/decline responses are skipped.
+- For each match the resolver (prompt `resolve.v2`) sees the task, the original request and
+  your reply's unique body. `yes` closes the task and records the reply; `partial` (a holding
+  reply, or part of the answer) keeps it open and appends a note, shown by `tasks`; `no` changes
+  nothing. Only `yes` closes a task: a promise to act is `partial`.
+- Every verdict is stored per (task, reply) pair in `resolutions`, so a pair is never judged
+  twice. If triage creates a task late (e.g. after `--retry-errors`), replies already sent in
+  that thread are checked again, for the new task only.
+- A reply that is the task's draft (same immutable id) or overlaps its text marks the draft
+  `sent`; a `yes` without using the draft marks it `abandoned` (drafts arrive in Phase 3).
+- `tasks` flags tasks older than `ASSISTANT_STALE_TASK_DAYS` (7) as `[stale]`. Stale tasks are
+  never closed.
+- `reopen` undoes a wrong closure. If a reply closed it automatically, the case goes into
+  `data/evalset/resolve_labels.jsonl` with the verdict you give (`partial` by default).
+
+**Sharing output with Claude Code.** `sync`, `run`, `reopen` and `eval run` print counts, ids
+and metrics only, never mail content. `tasks` and `eval label` show subjects, names, bodies and
+resolver notes: don't paste them anywhere.
 
 `llm-check` runs as a synthetic identity on invented messages. It turns off the client's retry,
 so any first-attempt failure counts. Its 20 runs cycle through five different inputs per stage

@@ -1,10 +1,16 @@
-"""Triage metric arithmetic."""
+"""Triage and resolve metric arithmetic."""
 
 from __future__ import annotations
 
 import pytest
 
-from assistant.evals.metrics import EvalCase, misses, triage_metrics
+from assistant.evals.metrics import (
+    EvalCase,
+    ResolveCase,
+    misses,
+    resolve_metrics,
+    triage_metrics,
+)
 
 
 def case(label: str, predicted: str | None, source: str = "model", **kw: object) -> EvalCase:
@@ -57,3 +63,34 @@ def test_all_targets_met_passes() -> None:
 def test_no_positive_labels_means_recall_unknown_and_fails() -> None:
     m = triage_metrics([case("fyi", "fyi", latency_ms=1, attempts=1)])
     assert m.recall is None and not m.passed
+
+
+def resolve_case(label: str, predicted: str | None, **kw: object) -> ResolveCase:
+    source = "model" if predicted is not None else "failed"
+    defaults: dict[str, object] = {"latency_ms": 2000, "attempts": 1} if predicted else {}
+    return ResolveCase(f"m#{label}", "m", 1, label, predicted, source, **(defaults | kw))  # type: ignore[arg-type]
+
+
+def test_resolve_metrics_accuracy_and_closure_errors() -> None:
+    cases = [
+        *[resolve_case("yes", "yes") for _ in range(7)],
+        resolve_case("partial", "partial"),
+        resolve_case("no", "no"),
+        resolve_case("partial", "yes"),  # wrongly closed
+        resolve_case("yes", "partial", attempts=2),  # left open
+        resolve_case("no", None),  # invalid output counts as wrong
+    ]
+    m = resolve_metrics(cases)
+    assert m.cases == 12
+    assert m.accuracy == 9 / 12
+    assert (m.wrong_closures, m.missed_closures) == (1, 1)
+    assert m.schema_valid == 11 / 12 and m.first_attempt_valid == 10 / 12
+    assert m.median_latency_s == 2.0
+    assert m.confusion["no"] == {"no": 1, "(invalid)": 1}
+    assert not m.passed  # accuracy 0.75 < 0.90 and schema-valid < 1
+
+
+def test_resolve_metrics_pass_and_empty() -> None:
+    assert resolve_metrics([resolve_case("yes", "yes") for _ in range(10)]).passed
+    empty = resolve_metrics([])
+    assert empty.accuracy is None and not empty.passed

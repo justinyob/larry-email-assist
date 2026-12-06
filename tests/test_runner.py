@@ -14,6 +14,7 @@ from assistant.graph.client import GraphClient
 from assistant.graph.mail import GraphMailSource
 from assistant.llm.client import LLMClient
 from assistant.pipeline.prefilter import Owner, compile_patterns
+from assistant.pipeline.resolve import ResolveProcessor
 from assistant.pipeline.runner import CycleResult, Runner
 from assistant.pipeline.triage import TriageProcessor
 from tests.builders import mail, store_mail
@@ -59,6 +60,7 @@ def make_runner(store: Store, graph: FakeGraph, sleeps: list[float]) -> Runner:
         store=store,
         source=GraphMailSource(client),
         processor=processor,
+        resolver=ResolveProcessor(store, llm),
         owner=OWNER,
         backfill_days=14,
         clock=lambda: graph.now,
@@ -83,6 +85,11 @@ def test_cycles_sync_triage_and_go_quiet(store: Store, fakes: tuple[FakeGraph, F
     assert (third.triaged, third.prefiltered) == (0, 0)
     stages = [c.stage for c in model.calls]
     assert stages.count("triage") == 4 and stages.count("extract") == 3
+    # Two outbound messages in round 1: your reply in conv-B, whose only inbound message is a
+    # meeting invite (no tasks), and a note to yourself found in the Inbox. Neither needs the
+    # resolver model.
+    assert (results[0].resolve.checked, results[0].resolve.skipped) == (2, 2)
+    assert "resolve" not in stages
 
     titles = sorted(t.task.title for t in store.list_tasks())
     assert titles == [
@@ -140,3 +147,37 @@ def test_link_expiring_during_resync_does_not_stop_the_loop(
     graph.overrides.append(fail_once(token_is("inbox-page-2"), error_response(410)))
     result = make_runner(store, graph, []).cycle()
     assert result.sync_error is not None and "DeltaReset" in result.sync_error
+
+
+def test_reply_in_sent_items_closes_its_task_within_one_cycle(
+    store: Store, fakes: tuple[FakeGraph, FakeModel]
+) -> None:
+    graph, model = fakes
+    graph.pages[("sentitems", "sent-round-1")] = "delta/sentitems_round2.json"
+    model.verdicts["Send Q3 revenue figures"] = ("yes", "Figures sent with a breakdown.")
+    runner = make_runner(store, graph, [])
+
+    runner.cycle()
+    (q3,) = [i.task for i in store.list_tasks() if i.task.title == "Send Q3 revenue figures"]
+
+    # Next cycle: Alex's follow-up arrives in the Inbox, and your reply (sent an hour ago, before
+    # the follow-up) arrives in Sent Items.
+    second = runner.cycle()
+    assert (second.resolve.judged, second.resolve.closed) == (1, 1)
+    closed = store.get_task(q3.id)
+    assert closed is not None
+    assert (closed.status, closed.resolved_by_message_id) == ("done", "msg-out-002")
+    # The follow-up's task arrived after the reply, so the reply was not judged against it.
+    (call,) = model.stage_calls("resolve")
+    assert call.payload["task"]["title"] == "Send Q3 revenue figures"
+    assert call.payload["request"]["message_id"] == "msg-in-001"
+    assert call.payload["reply"]["body"].startswith("Hi Alex, northern region")
+    assert sorted(i.task.title for i in store.list_tasks()) == [
+        "Add the western region",
+        "Confirm budget sign-off",
+    ]
+
+    calls = len(model.calls)
+    third = runner.cycle()
+    assert (third.resolve.checked, third.resolve.judged) == (0, 0)
+    assert len(model.calls) == calls

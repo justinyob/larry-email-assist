@@ -231,7 +231,13 @@ def _smoke_inputs() -> dict[Stage, list[BaseModel]]:
             ExtractInput(message=m[4], thread=[m[0]]),
             ExtractInput(message=m[1], thread=[m[0], m[2]], open_tasks=[t[1], t[2]]),
         ],
-        "resolve": [ResolveInput(task=t[i], reply=r[i]) for i in range(5)],
+        "resolve": [
+            ResolveInput(task=t[0], request=m[0], reply=r[0]),
+            ResolveInput(task=t[1], request=m[1], reply=r[1]),
+            ResolveInput(task=t[2], request=m[1], reply=r[2]),
+            ResolveInput(task=t[3], request=m[4], reply=r[3]),
+            ResolveInput(task=t[4], reply=r[4]),  # request no longer stored
+        ],
         "plan_research": [
             PlanResearchInput(task=t[0], thread=[m[0]]),
             PlanResearchInput(task=t[1], thread=[m[1]]),

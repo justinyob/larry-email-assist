@@ -23,7 +23,7 @@ from typing import Any, Literal, Self
 
 from assistant.mailbox import EmailAddress, Folder, MailMessage
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Statements that take a database from version N-1 to N. Version 1 is the Phase 0 schema.
 MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -31,12 +31,31 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
         "ALTER TABLE tasks ADD COLUMN question_text TEXT",
         "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status)",
     ),
+    3: (
+        """CREATE TABLE IF NOT EXISTS resolutions (
+  id           INTEGER PRIMARY KEY,
+  task_id      INTEGER NOT NULL REFERENCES tasks(id),
+  message_id   TEXT NOT NULL REFERENCES messages(id),
+  verdict      TEXT NOT NULL,
+  note         TEXT,
+  prompt       TEXT,
+  model        TEXT,
+  created_at   TEXT NOT NULL,
+  reopened_at  TEXT,
+  UNIQUE (task_id, message_id)
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_resolutions_message ON resolutions(message_id)",
+    ),
 }
 
 Direction = Literal["in", "out"]
 TriageStatus = Literal["pending", "done", "skipped", "error"]
+ResolveStatus = Literal["pending", "done", "skipped", "error"]
 TaskStatus = Literal["open", "drafted", "done", "dismissed"]
 ACTIVE_TASK_STATUSES: tuple[TaskStatus, ...] = ("open", "drafted")
+Verdict = Literal["yes", "partial", "no"]
+DraftStatus = Literal["created", "stale", "sent", "abandoned"]
+LIVE_DRAFT_STATUSES: tuple[DraftStatus, ...] = ("created", "stale")
 
 
 class SchemaVersionError(Exception):
@@ -150,6 +169,7 @@ class MessageRow:
     triage_status: TriageStatus
     triage_category: str | None
     triage_json: str | None
+    resolve_status: ResolveStatus | None = None
 
     @property
     def text_for_model(self) -> str:
@@ -177,6 +197,7 @@ class MessageRow:
             triage_status=row["triage_status"],
             triage_category=row["triage_category"],
             triage_json=row["triage_json"],
+            resolve_status=row["resolve_status"],
         )
 
 
@@ -205,6 +226,7 @@ class TaskRow:
     resolution_note: str | None
     created_at: str
     updated_at: str
+    resolved_by_message_id: str | None = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> TaskRow:
@@ -222,6 +244,7 @@ class TaskRow:
             resolution_note=row["resolution_note"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            resolved_by_message_id=row["resolved_by_message_id"],
         )
 
 
@@ -231,6 +254,49 @@ class TaskListItem:
     subject: str | None
     received_at: datetime
     web_link: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ResolutionRow:
+    id: int
+    task_id: int
+    message_id: str
+    verdict: Verdict
+    note: str | None
+    prompt: str | None
+    model: str | None
+    created_at: str
+    reopened_at: str | None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> ResolutionRow:
+        return cls(
+            id=row["id"],
+            task_id=row["task_id"],
+            message_id=row["message_id"],
+            verdict=row["verdict"],
+            note=row["note"],
+            prompt=row["prompt"],
+            model=row["model"],
+            created_at=row["created_at"],
+            reopened_at=row["reopened_at"],
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class DraftRow:
+    id: int
+    task_id: int
+    graph_draft_id: str | None
+    body_text: str
+    status: DraftStatus
+
+
+ResolutionOutcome = Literal["closed", "noted", "unchanged", "already_judged", "task_inactive"]
+
+
+def append_note(existing: str | None, line: str) -> str:
+    return f"{existing}\n{line}" if existing else line
 
 
 class TaskNotFound(LookupError):
@@ -550,6 +616,18 @@ class Store:
                         for t in tasks
                     ],
                 )
+                # Sent replies in this thread that were checked before these tasks existed
+                # (e.g. this message failed triage and was retried later) go back on the
+                # resolve queue. Pairs already judged are never judged again.
+                conn.execute(
+                    """
+                    UPDATE messages SET resolve_status = 'pending'
+                    WHERE conversation_id = ? AND direction = 'out' AND folder = 'sentitems'
+                      AND resolve_status IN ('done', 'skipped')
+                      AND received_at > (SELECT received_at FROM messages WHERE id = ?)
+                    """,
+                    (conversation_id, message_id),
+                )
         return True
 
     # -- tasks -------------------------------------------------------------------------------
@@ -621,3 +699,225 @@ class Store:
         task = self.get_task(task_id)
         assert task is not None  # noqa: S101 - just updated
         return task
+
+    def reopen_task(self, task_id: int) -> tuple[TaskRow, ResolutionRow | None]:
+        """Reopen a done or dismissed task. Returns the task and, if a sent reply had closed it
+        automatically, that resolution (now marked reopened). Raises TaskNotFound or
+        TaskStateError."""
+        now = utc_now_iso()
+        resolution: ResolutionRow | None = None
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if row is None:
+                raise TaskNotFound(task_id)
+            if row["status"] in ACTIVE_TASK_STATUSES:
+                raise TaskStateError(f"task {task_id} is already {row['status']}")
+            if row["resolved_by_message_id"] is not None:
+                conn.execute(
+                    "UPDATE resolutions SET reopened_at = ? WHERE task_id = ? AND message_id = ?",
+                    (now, task_id, row["resolved_by_message_id"]),
+                )
+                found = conn.execute(
+                    "SELECT * FROM resolutions WHERE task_id = ? AND message_id = ?",
+                    (task_id, row["resolved_by_message_id"]),
+                ).fetchone()
+                resolution = None if found is None else ResolutionRow.from_row(found)
+            conn.execute(
+                """
+                UPDATE tasks SET status = 'open', resolved_by_message_id = NULL,
+                                 resolution_note = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    append_note(row["resolution_note"], f"[{now[:10]}] reopened by hand"),
+                    now,
+                    task_id,
+                ),
+            )
+        task = self.get_task(task_id)
+        assert task is not None  # noqa: S101 - just updated
+        return task, resolution
+
+    # -- resolution (Phase 2) ----------------------------------------------------------------
+
+    def pending_resolve(self, limit: int | None = None) -> list[MessageRow]:
+        """Outbound messages waiting for the resolver, oldest first."""
+        rows = self.conn.execute(
+            "SELECT * FROM messages WHERE resolve_status = 'pending' "
+            "ORDER BY received_at, id LIMIT ?",
+            (-1 if limit is None else limit,),
+        ).fetchall()
+        return [MessageRow.from_row(row) for row in rows]
+
+    def resolve_candidates(self, reply: MessageRow) -> list[TaskRow]:
+        """Open or drafted tasks in the reply's conversation whose request arrived before the
+        reply was sent, and that this reply has not already been judged against.
+
+        Compares mail times, not `tasks.created_at`: a task is created when the tool processes
+        the mail, which for a backfill or a late triage is after the reply went out.
+        """
+        marks = ",".join("?" * len(ACTIVE_TASK_STATUSES))
+        rows = self.conn.execute(
+            f"""
+            SELECT t.* FROM tasks t JOIN messages s ON s.id = t.source_message_id
+            WHERE t.conversation_id = ? AND t.status IN ({marks}) AND s.received_at < ?
+              AND NOT EXISTS (
+                SELECT 1 FROM resolutions r WHERE r.task_id = t.id AND r.message_id = ?
+              )
+            ORDER BY t.id
+            """,  # noqa: S608 - placeholders only
+            (reply.conversation_id, *ACTIVE_TASK_STATUSES, _iso(reply.received_at), reply.id),
+        ).fetchall()
+        return [TaskRow.from_row(row) for row in rows]
+
+    def live_drafts(self, task_id: int) -> list[DraftRow]:
+        marks = ",".join("?" * len(LIVE_DRAFT_STATUSES))
+        rows = self.conn.execute(
+            f"SELECT id, task_id, graph_draft_id, body_text, status FROM drafts "  # noqa: S608
+            f"WHERE task_id = ? AND status IN ({marks}) ORDER BY id",
+            (task_id, *LIVE_DRAFT_STATUSES),
+        ).fetchall()
+        return [
+            DraftRow(
+                id=r["id"],
+                task_id=r["task_id"],
+                graph_draft_id=r["graph_draft_id"],
+                body_text=r["body_text"],
+                status=r["status"],
+            )
+            for r in rows
+        ]
+
+    def add_draft(
+        self, task_id: int, body_text: str, *, model: str, graph_draft_id: str | None = None
+    ) -> int:
+        cur = self.conn.execute(
+            "INSERT INTO drafts (task_id, graph_draft_id, body_text, model, status, created_at) "
+            "VALUES (?, ?, ?, ?, 'created', ?)",
+            (task_id, graph_draft_id, body_text, model, utc_now_iso()),
+        )
+        assert cur.lastrowid is not None  # noqa: S101 - INSERT always sets it
+        return cur.lastrowid
+
+    def get_draft_status(self, draft_id: int) -> DraftStatus | None:
+        row = self.conn.execute("SELECT status FROM drafts WHERE id = ?", (draft_id,)).fetchone()
+        return None if row is None else row["status"]
+
+    def commit_resolution(
+        self,
+        *,
+        task_id: int,
+        message_id: str,
+        verdict: Verdict,
+        note: str,
+        prompt: str,
+        model: str,
+        note_date: str,
+        draft_updates: Sequence[tuple[int, DraftStatus]] = (),
+    ) -> ResolutionOutcome:
+        """Record one verdict and apply it, in one transaction.
+
+        - yes: the task becomes done, with resolved_by_message_id set.
+        - partial: the task keeps its status and the note is appended.
+        - no: the task is unchanged.
+        Draft updates (sent / abandoned) apply only to live drafts; a task left active whose
+        draft is gone goes back from drafted to open.
+
+        Guarded twice: a pair already judged is not applied again, and a task that is no longer
+        open or drafted (closed by hand meanwhile) keeps its status.
+        """
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO resolutions (task_id, message_id, verdict, note, prompt,
+                                                   model, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (task_id, message_id, verdict, note, prompt, model, now),
+            )
+            if cur.rowcount == 0:
+                return "already_judged"
+            row = conn.execute(
+                "SELECT status, resolution_note FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            if row is None or row["status"] not in ACTIVE_TASK_STATUSES:
+                return "task_inactive"
+            status: TaskStatus = row["status"]
+            draft_gone = False
+            draft_marks = ",".join("?" * len(LIVE_DRAFT_STATUSES))
+            for draft_id, draft_status in draft_updates:
+                draft_gone |= (
+                    conn.execute(
+                        f"UPDATE drafts SET status = ? WHERE id = ? AND task_id = ? "  # noqa: S608
+                        f"AND status IN ({draft_marks})",
+                        (draft_status, draft_id, task_id, *LIVE_DRAFT_STATUSES),
+                    ).rowcount
+                    > 0
+                )
+            outcome: ResolutionOutcome = "unchanged"
+            note_text = note.strip() or ("nothing noted" if verdict == "partial" else "")
+            resolution_note = row["resolution_note"]
+            resolved_by: str | None = None
+            if verdict == "yes":
+                status, resolved_by, outcome = "done", message_id, "closed"
+                line = f"[{note_date}] closed by reply"
+                resolution_note = append_note(
+                    resolution_note, f"{line}: {note_text}" if note_text else line
+                )
+            elif verdict == "partial":
+                outcome = "noted"
+                resolution_note = append_note(
+                    resolution_note, f"[{note_date}] partial reply: {note_text}"
+                )
+            if draft_gone and status == "drafted":
+                status = "open"
+            if outcome == "unchanged" and status == row["status"]:
+                return outcome  # a `no` verdict leaves the task exactly as it was
+            conn.execute(
+                """
+                UPDATE tasks SET status = ?, resolution_note = ?,
+                                 resolved_by_message_id = COALESCE(?, resolved_by_message_id),
+                                 updated_at = ?
+                WHERE id = ?
+                """,
+                (status, resolution_note, resolved_by, now, task_id),
+            )
+        return outcome
+
+    def finish_resolve(self, message_id: str, status: ResolveStatus) -> bool:
+        """Set a pending outbound message's resolve status. False if it was not pending."""
+        return (
+            self.conn.execute(
+                "UPDATE messages SET resolve_status = ? "
+                "WHERE id = ? AND resolve_status = 'pending'",
+                (status, message_id),
+            ).rowcount
+            > 0
+        )
+
+    def requeue_resolve_errors(self) -> int:
+        return self.conn.execute(
+            "UPDATE messages SET resolve_status = 'pending' WHERE resolve_status = 'error'"
+        ).rowcount
+
+    def resolve_status_counts(self) -> dict[str, int]:
+        rows = self.conn.execute(
+            "SELECT resolve_status, COUNT(*) AS n FROM messages WHERE resolve_status IS NOT NULL "
+            "GROUP BY resolve_status"
+        ).fetchall()
+        return {row["resolve_status"]: row["n"] for row in rows}
+
+    def resolutions(self, *, exclude_reopened: bool = False) -> list[ResolutionRow]:
+        where = "WHERE reopened_at IS NULL" if exclude_reopened else ""
+        rows = self.conn.execute(
+            f"SELECT * FROM resolutions {where} ORDER BY id"  # noqa: S608 - fixed text only
+        ).fetchall()
+        return [ResolutionRow.from_row(row) for row in rows]
+
+    def get_resolution(self, task_id: int, message_id: str) -> ResolutionRow | None:
+        row = self.conn.execute(
+            "SELECT * FROM resolutions WHERE task_id = ? AND message_id = ?",
+            (task_id, message_id),
+        ).fetchone()
+        return None if row is None else ResolutionRow.from_row(row)

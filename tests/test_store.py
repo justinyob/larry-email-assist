@@ -63,7 +63,9 @@ def test_version_1_database_is_migrated_in_place(tmp_path: Path) -> None:
     conn = connect(path)
     apply_schema(conn)
     conn.executescript(
-        "DROP TABLE tasks;" + V1_TASKS + "DROP INDEX IF EXISTS idx_tasks_status;"
+        "DROP TABLE resolutions; DROP TABLE tasks;"
+        + V1_TASKS
+        + "DROP INDEX IF EXISTS idx_tasks_status;"
         "PRAGMA user_version = 1;"
     )
     conn.execute(
@@ -73,8 +75,9 @@ def test_version_1_database_is_migrated_in_place(tmp_path: Path) -> None:
     assert "question_text" not in columns(connect(path), "tasks")
 
     store = Store.open(path)
-    assert schema_version(store.conn) == SCHEMA_VERSION == 2
+    assert schema_version(store.conn) == SCHEMA_VERSION == 3
     assert "question_text" in columns(store.conn, "tasks")
+    assert "reopened_at" in columns(store.conn, "resolutions")
     assert len(store.recent_llm_calls()) == 1
     indexes = {
         r[0] for r in store.conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
@@ -82,6 +85,26 @@ def test_version_1_database_is_migrated_in_place(tmp_path: Path) -> None:
     assert "idx_tasks_status" in indexes
     store.close()
     Store.open(path).close()  # reopening is a no-op
+
+
+def test_version_2_database_gains_resolutions_and_keeps_rows(tmp_path: Path) -> None:
+    """A Phase 1 database (as on the work machine) gains the resolutions table."""
+    from tests.builders import mail, store_mail
+
+    path = tmp_path / "v2.db"
+    store = Store.open(path)
+    row = store_mail(store, mail(subject="Keep me"))
+    store.conn.executescript(
+        "DROP TABLE resolutions; DROP INDEX IF EXISTS idx_resolutions_message;"
+        "PRAGMA user_version = 2;"
+    )
+    store.close()
+
+    store = Store.open(path)
+    assert schema_version(store.conn) == 3
+    assert store.get_message(row.id) is not None
+    assert {"task_id", "message_id", "verdict", "reopened_at"} <= columns(store.conn, "resolutions")
+    store.close()
 
 
 def test_added_columns_exist(store: Store) -> None:
