@@ -9,7 +9,11 @@ import httpx
 import pytest
 import respx
 
-from assistant.config import DEFAULT_AUTOMATED_SENDER_PATTERNS, UserIdentity
+from assistant.config import (
+    DEFAULT_AUTOMATED_SENDER_PATTERNS,
+    EXAMPLE_AUTOMATED_SENDER_PATTERNS,
+    UserIdentity,
+)
 from assistant.db.store import NewTask, Store
 from assistant.llm.client import LLMClient
 from assistant.pipeline.prefilter import Owner, compile_patterns
@@ -48,9 +52,11 @@ def model() -> Iterator[FakeModel]:
         yield fake
 
 
-def processor(store: Store) -> TriageProcessor:
+def processor(
+    store: Store, patterns: tuple[str, ...] = DEFAULT_AUTOMATED_SENDER_PATTERNS
+) -> TriageProcessor:
     llm = LLMClient(BASE, IDENTITY, recorder=store, http=httpx.Client())
-    return TriageProcessor(store, llm, OWNER, compile_patterns(DEFAULT_AUTOMATED_SENDER_PATTERNS))
+    return TriageProcessor(store, llm, OWNER, compile_patterns(patterns))
 
 
 def status(store: Store, message_id: str) -> str:
@@ -82,7 +88,7 @@ def test_needs_reply_creates_task_with_all_fields(store: Store, model: FakeModel
     stored = store.get_message(row.id)
     assert (stored.triage_status, stored.triage_category) == ("done", "needs_reply")
     info = json.loads(stored.triage_json)
-    assert info["triage"]["prompt"] == "triage.v1"
+    assert info["triage"]["prompt"] == "triage.v2"
     assert info["extract"]["prompt"] == "extract.v1"
     assert info["extract"]["fallback"] is False
 
@@ -108,7 +114,7 @@ def test_prefiltered_messages_make_no_llm_calls(store: Store, model: FakeModel) 
     store_mail(store, mail(kind="meeting_request"))
     store_mail(store, mail(sender=ALEX.model_copy(update={"address": "noreply@example.com"})))
     store_mail(store, mail(sender=PAT, to=[TEAM], cc=[ME], body="Notes."))
-    result = processor(store).run()
+    result = processor(store, EXAMPLE_AUTOMATED_SENDER_PATTERNS).run()
     assert result.prefiltered == 3
     assert model.calls == [] and model.health_checks == 0
     categories = [
@@ -278,3 +284,38 @@ def test_invalid_output_is_an_error_and_not_retried_until_asked(
     result = processor(store).run(retry_errors=True)
     assert (result.requeued, result.triaged, result.tasks_created) == (1, 1, 1)
     assert status(store, row.id) == "done"
+
+
+# -- workflow mail from no-reply senders (triage eval, 2026-12-06) -----------------------------
+
+WORKFLOW = ALEX.model_copy(update={"name": "Approvals", "address": "no-reply@workflow.example.com"})
+
+
+def test_workflow_mail_from_noreply_reaches_the_model(store: Store, model: FakeModel) -> None:
+    model.categories["Expense report awaiting your approval"] = "action_for_me"
+    row = store_mail(store, mail(subject="Expense report awaiting your approval", sender=WORKFLOW))
+    result = processor(store).run()
+    assert (result.prefiltered, result.triaged, result.tasks_created) == (0, 1, 1)
+    assert store.get_message(row.id).triage_category == "action_for_me"
+    (task,) = store.tasks_in_conversation(row.conversation_id)
+    assert task.requester == "Approvals <no-reply@workflow.example.com>"
+
+
+def test_requeue_rule_sends_skipped_mail_back_through_the_model(
+    store: Store, model: FakeModel
+) -> None:
+    model.categories["Ticket assigned to you"] = "action_for_me"
+    assigned = store_mail(store, mail(subject="Ticket assigned to you", sender=WORKFLOW))
+    deleted = store_mail(store, mail(subject="Old alert", sender=WORKFLOW))
+    cc_only = store_mail(store, mail(sender=PAT, to=[TEAM], cc=[ME], body="Notes."))
+    processor(store, EXAMPLE_AUTOMATED_SENDER_PATTERNS).run()  # the old, broad rule
+    assert store.get_message(assigned.id).triage_category == "automated"
+    store.mark_removed("inbox", [deleted.id])
+
+    result = processor(store).run(requeue_rule="automated")
+
+    assert (result.requeued, result.triaged, result.tasks_created) == (1, 1, 1)
+    assert store.get_message(assigned.id).triage_category == "action_for_me"
+    assert store.get_message(deleted.id).triage_category == "automated"  # removed: left alone
+    assert store.get_message(cc_only.id).triage_category == "fyi"  # other rules untouched
+    assert processor(store).run(requeue_rule="automated").requeued == 0

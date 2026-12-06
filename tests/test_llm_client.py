@@ -47,7 +47,7 @@ def test_request_shape_and_untrusted_content_placement(store: Store) -> None:
     assert isinstance(result.output, TriageOutput)
     assert result.output.category == "needs_reply"
     assert result.model == "synthetic-model-Q4_K_M.gguf"
-    assert result.prompt_version == "triage.v1"
+    assert result.prompt_version == "triage.v2"
     assert result.attempts == 1
     assert result.timings is not None and result.timings.prompt_per_second == pytest.approx(1491.9)
 

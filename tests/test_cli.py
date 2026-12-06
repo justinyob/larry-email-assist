@@ -267,7 +267,7 @@ def test_llm_check_shows_configured_options(monkeypatch: pytest.MonkeyPatch) -> 
 def test_phase1_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     s = Settings()
     assert (s.backfill_days, s.user_aliases, s.delta_select_unique_body) == (14, [], True)
-    assert len(s.automated_sender_patterns) == 2
+    assert s.automated_sender_patterns == []  # model judges all mail (triage eval, 2026-12-06)
     monkeypatch.setenv("ASSISTANT_USER_ALIASES", " j.sample@example.com, ,jordan@example.org ")
     monkeypatch.setenv("ASSISTANT_BACKFILL_DAYS", "30")
     s = Settings()

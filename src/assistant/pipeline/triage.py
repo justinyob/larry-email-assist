@@ -59,10 +59,18 @@ class TriageProcessor:
         self._owner = owner
         self._patterns = patterns
 
-    def run(self, *, retry_errors: bool = False, limit: int | None = None) -> TriageRunResult:
+    def run(
+        self,
+        *,
+        retry_errors: bool = False,
+        requeue_rule: str | None = None,
+        limit: int | None = None,
+    ) -> TriageRunResult:
         result = TriageRunResult()
         if retry_errors:
-            result.requeued = self._store.requeue_errors()
+            result.requeued += self._store.requeue_errors()
+        if requeue_rule:
+            result.requeued += self._store.requeue_prefiltered(requeue_rule)
 
         needs_model: list[MessageRow] = []
         for row in self._store.pending_triage(limit):
