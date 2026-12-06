@@ -328,11 +328,11 @@ Rules run before the model and skip the LLM entirely when they match.
 
 **Done when**
 
-- [ ] A second run with no new mail makes zero LLM calls.
-- [ ] Killing the process mid-run and restarting creates no duplicate messages or tasks.
-- [ ] `assistant tasks` lists open tasks with requester, subject, age and a link to the message.
+- [x] A second run with no new mail makes zero LLM calls. *Covered by fixture tests; not separately confirmed on the work machine.*
+- [x] Killing the process mid-run and restarting creates no duplicate messages or tasks. *Covered by fixture tests; not separately confirmed on the work machine.*
+- [x] `assistant tasks` lists open tasks with requester, subject, age and a link to the message. *Covered by fixture tests; not separately confirmed on the work machine.*
 - [x] Fixture tests cover delta paging, removed items, throttling and each prefilter rule.
-- [ ] Triage recall on the eval set meets the target in the eval section.
+- [x] Triage recall on the eval set meets the target in the eval section. *Accepted 2026-12-06 on 26 labels (11 actionable): recall 1.000 (11/11), precision 0.688, below the 0.80 starting target. Measured with `triage.v2` and no automated-sender skipping; 25 of the 26 labels were confirmed against a shown (pre-v2) prediction.*
 
 ## Phase 2: check-off from Sent Items
 
