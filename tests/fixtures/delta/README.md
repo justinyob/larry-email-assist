@@ -10,3 +10,7 @@ backfill window.
 
 `sentitems_round2.json` is not in the default page set: tests that need your reply to the Q3
 thread add it themselves.
+
+`sentitems_draft_sent.json` is the reply draft for the Q3 thread after you sent it: its id is
+the draft's immutable id, which survives the move from Drafts to Sent Items. Phase 3 tests set
+the fake's `draft_id_for` so the draft gets that id.

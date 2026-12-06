@@ -18,7 +18,15 @@ from assistant.db.store import (
     schema_version,
 )
 
-TABLES = {"sync_state", "messages", "tasks", "drafts", "research_hits", "llm_calls"}
+TABLES = {
+    "sync_state",
+    "messages",
+    "tasks",
+    "drafts",
+    "draft_tasks",
+    "research_hits",
+    "llm_calls",
+}
 
 
 def table_names(conn: sqlite3.Connection) -> set[str]:
@@ -57,11 +65,30 @@ CREATE TABLE tasks (
 """
 
 
+V3_DRAFTS = """
+CREATE TABLE drafts (
+  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id), graph_draft_id TEXT,
+  body_text TEXT NOT NULL, open_questions TEXT, model TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'created', created_at TEXT NOT NULL
+);
+"""
+
+
+def downgrade_drafts_to_v3(conn: sqlite3.Connection) -> None:
+    """Replace the v4 drafts tables with the v1-v3 drafts table (unchanged until v4)."""
+    conn.executescript(
+        "DROP TABLE draft_tasks; DROP TABLE drafts;"
+        + V3_DRAFTS
+        + "ALTER TABLE tasks DROP COLUMN redraft_requested;"
+    )
+
+
 def test_version_1_database_is_migrated_in_place(tmp_path: Path) -> None:
     """A Phase 0 database (as on the work machine) gains question_text and keeps its rows."""
     path = tmp_path / "v1.db"
     conn = connect(path)
     apply_schema(conn)
+    downgrade_drafts_to_v3(conn)
     conn.executescript(
         "DROP TABLE resolutions; DROP TABLE tasks;"
         + V1_TASKS
@@ -75,8 +102,8 @@ def test_version_1_database_is_migrated_in_place(tmp_path: Path) -> None:
     assert "question_text" not in columns(connect(path), "tasks")
 
     store = Store.open(path)
-    assert schema_version(store.conn) == SCHEMA_VERSION == 3
-    assert "question_text" in columns(store.conn, "tasks")
+    assert schema_version(store.conn) == SCHEMA_VERSION == 4
+    assert {"question_text", "redraft_requested"} <= columns(store.conn, "tasks")
     assert "reopened_at" in columns(store.conn, "resolutions")
     assert len(store.recent_llm_calls()) == 1
     indexes = {
@@ -94,6 +121,7 @@ def test_version_2_database_gains_resolutions_and_keeps_rows(tmp_path: Path) -> 
     path = tmp_path / "v2.db"
     store = Store.open(path)
     row = store_mail(store, mail(subject="Keep me"))
+    downgrade_drafts_to_v3(store.conn)
     store.conn.executescript(
         "DROP TABLE resolutions; DROP INDEX IF EXISTS idx_resolutions_message;"
         "PRAGMA user_version = 2;"
@@ -101,10 +129,67 @@ def test_version_2_database_gains_resolutions_and_keeps_rows(tmp_path: Path) -> 
     store.close()
 
     store = Store.open(path)
-    assert schema_version(store.conn) == 3
+    assert schema_version(store.conn) == 4
     assert store.get_message(row.id) is not None
     assert {"task_id", "message_id", "verdict", "reopened_at"} <= columns(store.conn, "resolutions")
     store.close()
+
+
+def test_version_3_database_gains_draft_tasks_and_keeps_rows(tmp_path: Path) -> None:
+    """A Phase 2 database (as on the work machine) gains the v4 draft columns and draft_tasks;
+    a draft row from before is linked to its task and given its conversation."""
+    from assistant.db.store import NewTask
+    from tests.builders import mail, store_mail
+
+    path = tmp_path / "v3.db"
+    store = Store.open(path)
+    row = store_mail(store, mail(subject="Keep me", conversation_id="conv-K"))
+    store.commit_triage(
+        row.id,
+        status="done",
+        category="needs_reply",
+        triage_json={},
+        tasks=[NewTask("Reply to Alex", "", "reply", "Alex", None, None)],
+    )
+    (task,) = store.tasks_in_conversation("conv-K")
+    downgrade_drafts_to_v3(store.conn)
+    store.conn.execute(
+        "INSERT INTO drafts (task_id, body_text, model, created_at) VALUES (?, 'Old.', 'm', 'x')",
+        (task.id,),
+    )
+    store.conn.execute("PRAGMA user_version = 3")
+    store.close()
+
+    store = Store.open(path)
+    assert schema_version(store.conn) == 4
+    assert store.get_message(row.id) is not None
+    assert store.get_task(task.id) == task
+    assert {"conversation_id", "quoted_html", "change_key", "user_edited", "note"} <= columns(
+        store.conn, "drafts"
+    )
+    (draft,) = store.live_drafts(task.id)
+    assert draft.body_text == "Old."
+    full = store.get_draft(draft.id)
+    assert full is not None and full.conversation_id == "conv-K" and full.task_ids == (task.id,)
+    store.close()
+
+
+def test_one_live_draft_per_conversation_is_enforced(store: Store) -> None:
+    from assistant.db.store import NewTask
+    from tests.builders import mail, store_mail
+
+    row = store_mail(store, mail(conversation_id="conv-L"))
+    store.commit_triage(
+        row.id,
+        status="done",
+        category="needs_reply",
+        triage_json={},
+        tasks=[NewTask(t, "", "reply", "", None, None) for t in ("One", "Two")],
+    )
+    one, two = store.tasks_in_conversation("conv-L")
+    store.add_draft(one.id, "a", model="m")
+    with pytest.raises(sqlite3.IntegrityError):
+        store.add_draft(two.id, "b", model="m")
 
 
 def test_added_columns_exist(store: Store) -> None:

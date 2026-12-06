@@ -370,10 +370,10 @@ Phase 3 writes a reply draft into the Outlook Drafts folder for each open reply 
 1. Select open tasks of kind `reply` or `both` that have no live draft.
 2. Build the context: the task, the last three thread messages, and three to five of your recent sent replies as style examples.
 3. Run the draft stage. Research hits are empty until Phase 4.
-4. Create the draft with `createReply`, or `createReplyAll` when the original had several recipients.
-5. Pass the text through the `comment` field so Outlook keeps the quoted thread below it.
+4. Create the draft with `createReply`, or `createReplyAll` when the original had several recipients. **Changed 2026-12-06:** always `createReplyAll` (Open decisions), on the latest inbound message, with one draft per conversation covering all its open reply tasks.
+5. Pass the text through the `comment` field so Outlook keeps the quoted thread below it. **Changed 2026-12-06:** the draft is created empty and tagged, then a PATCH sets the body to the text above the quote createReplyAll returned. Every refresh reuses that stored quote. Drafts stay local until `ASSISTANT_DRAFTS_TO_OUTLOOK=true`.
 6. Tag the draft with an Outlook category such as `AI draft`, store `graph_draft_id`, and set the task to `drafted`.
-7. When a new inbound message arrives in the thread, mark the draft `stale` and update the same draft in place.
+7. When a new inbound message arrives in the thread, mark the draft `stale` and update the same draft in place. **Changed 2026-12-06:** a draft you edited (changed `changeKey`) or deleted is never updated or recreated automatically; `assistant redraft` asks for a new one.
 
 **Drafting rules**
 
@@ -534,7 +534,7 @@ Seven choices are still open. The first two block Phase 0.
 
 - [x] Graph approval from IT, or the Outlook COM fallback. **Decided 2026-12-05: Graph. IT approved the app registration and the scopes in the access table above.**
 - [x] Operating system of the work machine, which decides the service wrapper and whether COM is available. **Decided 2026-12-05: Windows (Task Scheduler for the Phase 5 service).**
-- [ ] Reply or reply-all as the default for drafts.
+- [x] Reply or reply-all as the default for drafts. **Decided 2026-12-06: reply-all. Every draft is created with `createReplyAll`, whatever the number of recipients.**
 - [ ] Backfill window for the first sync. Default is 14 days.
 - [ ] Tasks mirrored to Microsoft To Do, or kept local only.
 - [ ] Retention period for stored message bodies. Default is 90 days.

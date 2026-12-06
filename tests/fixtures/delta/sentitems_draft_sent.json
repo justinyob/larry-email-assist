@@ -1,0 +1,20 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#Collection(message)",
+  "@odata.deltaLink": "https://graph.microsoft.com/v1.0/me/mailfolders('AAMkSyntheticSent00=')/messages/delta?$deltatoken=sent-round-2",
+  "value": [
+    {
+      "@odata.type": "#microsoft.graph.message",
+      "id": "AAMkSynthDraftQ3=",
+      "internetMessageId": "<103@mail.example.com>",
+      "conversationId": "conv-A",
+      "from": {"emailAddress": {"name": "Jordan Sample", "address": "jordan.sample@example.com"}},
+      "toRecipients": [{"emailAddress": {"name": "Alex Doe", "address": "alex.doe@example.com"}}],
+      "ccRecipients": [],
+      "subject": "RE: Q3 revenue figures",
+      "receivedDateTime": "@hours_ago:1",
+      "body": {"contentType": "text", "content": "Hi Alex, the northern figure is 4.2M.\nJordan\n\n> Could you send me the Q3 revenue figures?"},
+      "uniqueBody": {"contentType": "text", "content": "Hi Alex, the northern figure is 4.2M.\nJordan"},
+      "webLink": "https://outlook.office365.com/owa/?ItemID=AAMkSynthDraftQ3="
+    }
+  ]
+}

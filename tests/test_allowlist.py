@@ -73,6 +73,9 @@ FORBIDDEN: list[tuple[str, str]] = [
     ("GET", "//evil.example/v1.0/me"),
     # PATCH on a message this tool did not create.
     ("PATCH", f"/me/messages/{MSG}"),
+    # The folder listing is read-only.
+    ("POST", "/me/mailFolders/drafts/messages"),
+    ("PATCH", "/me/mailFolders/drafts/messages"),
     # Methods never allowed.
     ("PUT", f"/me/messages/{OWNED_DRAFT}"),
     ("DELETE", f"/me/messages/{OWNED_DRAFT}"),
@@ -108,6 +111,9 @@ ALLOWED: list[tuple[str, str]] = [
     ("GET", "/me/mailFolders/inbox?$select=id"),
     ("GET", "/me/mailFolders/sentitems?$select=id"),
     ("GET", f"/me/messages/{MSG}?$select=uniqueBody"),
+    # Phase 3: the Drafts folder listing (crash recovery) and draft reads.
+    ("GET", "/me/mailFolders/drafts/messages?$select=id,categories&$top=50"),
+    ("GET", f"/me/messages/{OWNED_DRAFT}?$select=id,isDraft,changeKey"),
     ("POST", "/search/query"),
     ("POST", f"/me/messages/{MSG}/createReply"),
     ("POST", f"/me/messages/{MSG}/createReplyAll"),

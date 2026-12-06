@@ -27,7 +27,7 @@ Register a **single-tenant public client** app:
 
 - Platform: *Mobile and desktop applications*, redirect URI `http://localhost`.
 - Delegated API permissions for Phase 0: `User.Read` and `offline_access`. Phase 1 adds
-  `Mail.Read`. Never add `Mail.Send`.
+  `Mail.Read`, Phase 3 adds `Mail.ReadWrite` (reply drafts). Never add `Mail.Send`.
 - Optional, for `--device-code` sign-in: Authentication, then *Allow public client flows*, set to
   Yes. Some tenants block device-code sign-in with Conditional Access. Browser sign-in is the
   default.
@@ -351,6 +351,107 @@ counts: *wrong closures* (closed although something was still owed, the costly m
 counted. Output is metrics and counts only, so it's safe to paste back into Claude Code.
 Per-pair results go to `data/evals/resolve-*.json`.
 
+## 10. Phase 3: reply drafts
+
+Phase 3 adds `Mail.ReadWrite`, which is already on the app registration. It lets the tool
+create reply drafts and update the drafts it created. It cannot send. Drafts stay local until
+you turn Outlook on in step 10d.
+
+### 10a. Update and consent
+
+```powershell
+git checkout main
+git pull
+uv sync
+uv run assistant whoami
+```
+
+`whoami` opens the browser once more to consent to `Mail.ReadWrite`, then prints your name. The
+database upgrades itself (schema version 3 to 4: the `drafts` table gains columns and a
+`draft_tasks` table is added) the first time any command opens it. Nothing is lost.
+
+### 10b. Check the draft schema
+
+The draft input changed (several tasks in one reply) and so did the prompt (`draft.v2`):
+
+```powershell
+uv run assistant llm-check --stage draft
+```
+
+It must end with `PASS: 20 runs per stage`. Paste the output back. It is synthetic only.
+
+### 10c. Local drafts and rating
+
+With `ASSISTANT_DRAFTS_TO_OUTLOOK=false` (the default), `run` writes drafts into the local
+database only:
+
+```powershell
+uv run assistant run --once
+```
+
+The first cycle drafts every conversation in the backfill that has an open reply task: one
+model call each, of a few seconds to several seconds. The `run` line ends with, for example,
+`drafts: 12 new, 0 refreshed, 0 to Outlook`. Then:
+
+```powershell
+uv run assistant tasks                    # each task shows "draft: #N local only; 2 open question(s)"
+uv run assistant eval rate --count 20     # rate 20 drafts 1-5
+uv run assistant eval rate --summary      # share rated 4 or 5 (target 0.60)
+```
+
+`eval rate` shows the tasks, the last three messages of the thread, the draft and its open
+questions. The model name stays hidden. Score each draft as if you were about to send it:
+5 is send as is once the `[CONFIRM: ...]` placeholders are filled, 4 is a small edit, 3 is a
+real rewrite of part of it, and 1 to 2 is not usable. Rate at least 20. `--summary` prints
+metrics and counts only, so it's safe to paste back.
+
+### 10d. Turn on Outlook, one draft first
+
+In `.env`:
+
+```
+ASSISTANT_DRAFTS_TO_OUTLOOK=true
+```
+
+Then write a single draft to Outlook and check it before the rest go:
+
+```powershell
+uv run assistant run --once --push-limit 1
+```
+
+In Outlook, open the **Drafts** folder (the draft is tagged with the category `AI draft`) and
+check:
+
+- It sits in the right conversation, with subject `RE: ...`.
+- The text is at the top and the original message is quoted, intact, below it.
+- The recipients are the sender plus everyone on the original (reply-all), and **you are not
+  among them**. Graph doesn't document this. If you are, say so before going further.
+- The `[CONFIRM: ...]` placeholders are there, and `tasks` lists the same number of open
+  questions.
+
+If it looks right, run `uv run assistant run --once` to write the rest. Don't move or rename
+the category on a draft you want the tool to keep updating. Don't put the `AI draft` category
+on drafts of your own, either: after a crash the tool adopts a tagged draft it doesn't know in
+the same thread.
+
+### 10e. Follow-up, edits and sending
+
+Leave `assistant run` polling, then check these as they happen:
+
+- **Follow-up:** when the sender writes again in a thread with a draft, the next cycle should
+  print `1 refreshed`. The same draft is updated in Outlook, with no second one. **Also check
+  that it isn't reported as `edited by you` when you haven't touched it.** The tool decides
+  "edited" from the draft's `changeKey`, and Outlook could change that on its own.
+- **Your edits:** edit a draft in Outlook and leave it. When that thread gets a follow-up,
+  `tasks` shows `edited by you (no longer updated)` and your text stays as you left it.
+- **Deleting:** delete a draft and wait for a follow-up in that thread. `tasks` then shows
+  `deleted in Outlook`. `uv run assistant redraft <id>` gets a new one.
+- **Sending:** send one draft from Outlook. Within a cycle or two the `run` line shows
+  `check-off: ... 1 closed` (or `partial`), and the task leaves `tasks`.
+
+Paste back the `run` lines (counts only) and say what you saw in Outlook. The Phase 3 boxes in
+PLAN.md are ticked from those results and from `eval rate --summary`.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -374,3 +475,8 @@ Per-pair results go to `data/evals/resolve-*.json`.
 | `tasks` warns that messages failed triage | The model returned invalid JSON twice for them. Run `uv run assistant run --once --retry-errors`. |
 | `tasks` warns that sent replies failed check-off | Same cause, for the resolver. `uv run assistant run --once --retry-errors` re-queues them too; pairs already judged are not repeated. |
 | `reopen` says the task is already open | Only done or dismissed tasks can be reopened. |
+| `HTTP 403` on `createReplyAll` (in `tasks`, `draft: #N failed`) | `Mail.ReadWrite` is not consented. Run `uv run assistant whoami`, approve, then `uv run assistant run --once --retry-errors`. |
+| `tasks` warns that drafts failed | The model returned invalid JSON twice, or Outlook refused a write. `tasks` shows the reason under the task. `uv run assistant run --once --retry-errors` retries them. |
+| `tasks` says `edited by you` for a draft you didn't touch | Outlook changed the draft's version on its own. The draft is safe but no longer updated. Report it. `redraft <id>` won't overwrite it either: delete the draft, then run `redraft <id>`. |
+| A task never gets a new draft after you deleted or sent its draft | Intended: a task is drafted automatically once. `uv run assistant redraft <id>`. |
+| `Refused PATCH ... draft this tool created` | The allow-list blocked an update to a draft the tool did not create. Nothing was sent. |

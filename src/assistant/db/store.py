@@ -23,7 +23,7 @@ from typing import Any, Literal, Self
 
 from assistant.mailbox import EmailAddress, Folder, MailMessage
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # Statements that take a database from version N-1 to N. Version 1 is the Phase 0 schema.
 MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -46,6 +46,33 @@ MIGRATIONS: dict[int, tuple[str, ...]] = {
 )""",
         "CREATE INDEX IF NOT EXISTS idx_resolutions_message ON resolutions(message_id)",
     ),
+    4: (
+        "ALTER TABLE tasks ADD COLUMN redraft_requested INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE drafts ADD COLUMN conversation_id TEXT",
+        "ALTER TABLE drafts ADD COLUMN reply_to_message_id TEXT",
+        "ALTER TABLE drafts ADD COLUMN based_on_message_id TEXT",
+        "ALTER TABLE drafts ADD COLUMN quoted_html TEXT",
+        "ALTER TABLE drafts ADD COLUMN change_key TEXT",
+        "ALTER TABLE drafts ADD COLUMN updated_at TEXT",
+        "ALTER TABLE drafts ADD COLUMN prompt TEXT",
+        "ALTER TABLE drafts ADD COLUMN user_edited INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE drafts ADD COLUMN note TEXT",
+        """CREATE TABLE IF NOT EXISTS draft_tasks (
+  draft_id  INTEGER NOT NULL REFERENCES drafts(id),
+  task_id   INTEGER NOT NULL REFERENCES tasks(id),
+  PRIMARY KEY (draft_id, task_id)
+)""",
+        "CREATE INDEX IF NOT EXISTS idx_draft_tasks_task ON draft_tasks(task_id)",
+        # Drafts from before v4 cover their one task.
+        "INSERT OR IGNORE INTO draft_tasks (draft_id, task_id) SELECT id, task_id FROM drafts",
+        """UPDATE drafts SET conversation_id =
+  (SELECT conversation_id FROM tasks WHERE tasks.id = drafts.task_id)
+WHERE conversation_id IS NULL""",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_drafts_graph_id ON drafts(graph_draft_id) "
+        "WHERE graph_draft_id IS NOT NULL",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_drafts_live_conv ON drafts(conversation_id) "
+        "WHERE status IN ('creating', 'created', 'stale')",
+    ),
 }
 
 Direction = Literal["in", "out"]
@@ -54,8 +81,10 @@ ResolveStatus = Literal["pending", "done", "skipped", "error"]
 TaskStatus = Literal["open", "drafted", "done", "dismissed"]
 ACTIVE_TASK_STATUSES: tuple[TaskStatus, ...] = ("open", "drafted")
 Verdict = Literal["yes", "partial", "no"]
-DraftStatus = Literal["created", "stale", "sent", "abandoned"]
-LIVE_DRAFT_STATUSES: tuple[DraftStatus, ...] = ("created", "stale")
+DraftStatus = Literal["creating", "created", "stale", "sent", "abandoned", "failed"]
+# A live draft still stands for the work owed. `creating` counts: the Outlook draft may exist.
+LIVE_DRAFT_STATUSES: tuple[DraftStatus, ...] = ("creating", "created", "stale")
+REPLY_TASK_KINDS: tuple[str, ...] = ("reply", "both")
 
 
 class SchemaVersionError(Exception):
@@ -285,11 +314,69 @@ class ResolutionRow:
 
 @dataclass(frozen=True, slots=True)
 class DraftRow:
+    """The part of a draft Phase 2 needs to match it against a sent reply."""
+
     id: int
     task_id: int
     graph_draft_id: str | None
     body_text: str
     status: DraftStatus
+
+
+@dataclass(frozen=True, slots=True)
+class Draft:
+    """A reply draft (Phase 3). `task_ids` are every task it covers, through draft_tasks."""
+
+    id: int
+    conversation_id: str | None
+    task_ids: tuple[int, ...]
+    graph_draft_id: str | None
+    body_text: str
+    open_questions: list[str]
+    model: str
+    prompt: str | None
+    status: DraftStatus
+    reply_to_message_id: str | None
+    based_on_message_id: str | None
+    quoted_html: str | None
+    change_key: str | None
+    user_edited: bool
+    note: str | None
+    created_at: str
+    updated_at: str | None
+
+    @property
+    def is_live(self) -> bool:
+        return self.status in LIVE_DRAFT_STATUSES
+
+    @property
+    def in_outlook(self) -> bool:
+        return self.graph_draft_id is not None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row, task_ids: Sequence[int]) -> Draft:
+        return cls(
+            id=row["id"],
+            conversation_id=row["conversation_id"],
+            task_ids=tuple(task_ids),
+            graph_draft_id=row["graph_draft_id"],
+            body_text=row["body_text"],
+            open_questions=json.loads(row["open_questions"] or "[]"),
+            model=row["model"],
+            prompt=row["prompt"],
+            status=row["status"],
+            reply_to_message_id=row["reply_to_message_id"],
+            based_on_message_id=row["based_on_message_id"],
+            quoted_html=row["quoted_html"],
+            change_key=row["change_key"],
+            user_edited=bool(row["user_edited"]),
+            note=row["note"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+
+RedraftOutcome = Literal["requested", "refresh_requested"]
 
 
 ResolutionOutcome = Literal["closed", "noted", "unchanged", "already_judged", "task_inactive"]
@@ -771,10 +858,14 @@ class Store:
         return [TaskRow.from_row(row) for row in rows]
 
     def live_drafts(self, task_id: int) -> list[DraftRow]:
+        """Live drafts covering this task (through draft_tasks)."""
         marks = ",".join("?" * len(LIVE_DRAFT_STATUSES))
         rows = self.conn.execute(
-            f"SELECT id, task_id, graph_draft_id, body_text, status FROM drafts "  # noqa: S608
-            f"WHERE task_id = ? AND status IN ({marks}) ORDER BY id",
+            f"""
+            SELECT d.id, dt.task_id, d.graph_draft_id, d.body_text, d.status
+            FROM drafts d JOIN draft_tasks dt ON dt.draft_id = d.id
+            WHERE dt.task_id = ? AND d.status IN ({marks}) ORDER BY d.id
+            """,  # noqa: S608 - placeholders only
             (task_id, *LIVE_DRAFT_STATUSES),
         ).fetchall()
         return [
@@ -791,12 +882,23 @@ class Store:
     def add_draft(
         self, task_id: int, body_text: str, *, model: str, graph_draft_id: str | None = None
     ) -> int:
-        cur = self.conn.execute(
-            "INSERT INTO drafts (task_id, graph_draft_id, body_text, model, status, created_at) "
-            "VALUES (?, ?, ?, ?, 'created', ?)",
-            (task_id, graph_draft_id, body_text, model, utc_now_iso()),
-        )
-        assert cur.lastrowid is not None  # noqa: S101 - INSERT always sets it
+        """A live draft for one task, without any of the Phase 3 bookkeeping (for tests)."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO drafts (task_id, graph_draft_id, body_text, model, status,
+                                    created_at, updated_at, conversation_id)
+                VALUES (?, ?, ?, ?, 'created', ?, ?,
+                        (SELECT conversation_id FROM tasks WHERE id = ?))
+                """,
+                (task_id, graph_draft_id, body_text, model, now, now, task_id),
+            )
+            assert cur.lastrowid is not None  # noqa: S101 - INSERT always sets it
+            conn.execute(
+                "INSERT INTO draft_tasks (draft_id, task_id) VALUES (?, ?)",
+                (cur.lastrowid, task_id),
+            )
         return cur.lastrowid
 
     def get_draft_status(self, draft_id: int) -> DraftStatus | None:
@@ -844,17 +946,25 @@ class Store:
             if row is None or row["status"] not in ACTIVE_TASK_STATUSES:
                 return "task_inactive"
             status: TaskStatus = row["status"]
-            draft_gone = False
+            gone: list[int] = []
             draft_marks = ",".join("?" * len(LIVE_DRAFT_STATUSES))
             for draft_id, draft_status in draft_updates:
-                draft_gone |= (
-                    conn.execute(
-                        f"UPDATE drafts SET status = ? WHERE id = ? AND task_id = ? "  # noqa: S608
-                        f"AND status IN ({draft_marks})",
-                        (draft_status, draft_id, task_id, *LIVE_DRAFT_STATUSES),
-                    ).rowcount
-                    > 0
-                )
+                if draft_status == "abandoned" and self._other_active_tasks(draft_id, task_id):
+                    continue  # still the draft for another task in the thread
+                changed = conn.execute(
+                    f"""
+                    UPDATE drafts SET status = ?, updated_at = ?
+                    WHERE id = ? AND status IN ({draft_marks})
+                      AND EXISTS (SELECT 1 FROM draft_tasks
+                                  WHERE draft_id = drafts.id AND task_id = ?)
+                    """,  # noqa: S608 - placeholders only
+                    (draft_status, now, draft_id, *LIVE_DRAFT_STATUSES, task_id),
+                ).rowcount
+                if changed:
+                    gone.append(draft_id)
+            if gone:
+                self._reopen_undrafted_tasks(gone, now, exclude_task=task_id)
+            draft_gone = bool(gone) and not self._has_live_draft(task_id)
             outcome: ResolutionOutcome = "unchanged"
             note_text = note.strip() or ("nothing noted" if verdict == "partial" else "")
             resolution_note = row["resolution_note"]
@@ -921,3 +1031,655 @@ class Store:
             (task_id, message_id),
         ).fetchone()
         return None if row is None else ResolutionRow.from_row(row)
+
+    # -- drafts (Phase 3) --------------------------------------------------------------------
+    #
+    # One live draft per conversation covers every open reply task in it (draft_tasks). A task
+    # is drafted automatically once: a task whose draft you deleted, sent or that failed is
+    # drafted again only when `redraft_requested` is set (`assistant redraft`, or
+    # `run --retry-errors` for failures). Every write below is guarded on the draft's current
+    # status, so a replay after a crash is a no-op.
+
+    def _draft_task_ids(self, draft_id: int) -> list[int]:
+        rows = self.conn.execute(
+            "SELECT task_id FROM draft_tasks WHERE draft_id = ? ORDER BY task_id", (draft_id,)
+        ).fetchall()
+        return [r["task_id"] for r in rows]
+
+    def _drafts(self, where: str, params: Sequence[Any] = ()) -> list[Draft]:
+        rows = self.conn.execute(
+            f"SELECT * FROM drafts WHERE {where} ORDER BY id",  # noqa: S608 - fixed SQL only
+            tuple(params),
+        ).fetchall()
+        return [Draft.from_row(r, self._draft_task_ids(r["id"])) for r in rows]
+
+    def _other_active_tasks(self, draft_id: int, task_id: int) -> bool:
+        return (
+            self.conn.execute(
+                f"""
+                SELECT 1 FROM draft_tasks dt JOIN tasks t ON t.id = dt.task_id
+                WHERE dt.draft_id = ? AND dt.task_id != ? AND t.status IN ({_ACTIVE_SQL})
+                LIMIT 1
+                """,  # noqa: S608 - fixed SQL only
+                (draft_id, task_id),
+            ).fetchone()
+            is not None
+        )
+
+    def _has_live_draft(self, task_id: int) -> bool:
+        return (
+            self.conn.execute(
+                f"""
+                SELECT 1 FROM draft_tasks dt JOIN drafts d ON d.id = dt.draft_id
+                WHERE dt.task_id = ? AND d.status IN ({_LIVE_SQL}) LIMIT 1
+                """,  # noqa: S608 - fixed SQL only
+                (task_id,),
+            ).fetchone()
+            is not None
+        )
+
+    def _reopen_undrafted_tasks(
+        self, draft_ids: Sequence[int], now: str, *, exclude_task: int | None = None
+    ) -> None:
+        """Tasks these drafts covered that are `drafted` with no live draft left go back to
+        open. Call inside a transaction, after the drafts' status changed."""
+        marks = ",".join("?" * len(draft_ids))
+        self.conn.execute(
+            f"""
+            UPDATE tasks SET status = 'open', updated_at = ?
+            WHERE status = 'drafted' AND id != ?
+              AND id IN (SELECT task_id FROM draft_tasks WHERE draft_id IN ({marks}))
+              AND NOT EXISTS (
+                SELECT 1 FROM draft_tasks dt JOIN drafts d ON d.id = dt.draft_id
+                WHERE dt.task_id = tasks.id AND d.status IN ({_LIVE_SQL})
+              )
+            """,  # noqa: S608 - placeholders and fixed SQL only
+            (now, -1 if exclude_task is None else exclude_task, *draft_ids),
+        )
+
+    # reads
+
+    def owns_draft(self, graph_draft_id: str) -> bool:
+        """Whether this tool created the Outlook draft. The Graph allow-list asks before PATCH."""
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM drafts WHERE graph_draft_id = ?", (graph_draft_id,)
+            ).fetchone()
+            is not None
+        )
+
+    def known_graph_draft_ids(self, ids: Iterable[str]) -> set[str]:
+        wanted = list(dict.fromkeys(ids))
+        if not wanted:
+            return set()
+        marks = ",".join("?" * len(wanted))
+        rows = self.conn.execute(
+            f"SELECT graph_draft_id FROM drafts WHERE graph_draft_id IN ({marks})",  # noqa: S608
+            wanted,
+        ).fetchall()
+        return {r["graph_draft_id"] for r in rows}
+
+    def get_draft(self, draft_id: int) -> Draft | None:
+        found = self._drafts("id = ?", (draft_id,))
+        return found[0] if found else None
+
+    def live_draft_for_conversation(self, conversation_id: str) -> Draft | None:
+        found = self._drafts(f"conversation_id = ? AND status IN ({_LIVE_SQL})", (conversation_id,))
+        return found[0] if found else None
+
+    def latest_drafts_by_task(self) -> dict[int, Draft]:
+        """Each task's most recent draft, for `assistant tasks`."""
+        rows = self.conn.execute(
+            "SELECT task_id, MAX(draft_id) AS draft_id FROM draft_tasks GROUP BY task_id"
+        ).fetchall()
+        drafts: dict[int, Draft] = {}
+        by_id: dict[int, Draft | None] = {}
+        for row in rows:
+            draft_id = row["draft_id"]
+            if draft_id not in by_id:
+                by_id[draft_id] = self.get_draft(draft_id)
+            draft = by_id[draft_id]
+            if draft is not None:
+                drafts[row["task_id"]] = draft
+        return drafts
+
+    def draftable_tasks(self, conversation_id: str) -> list[TaskRow]:
+        """Open reply tasks in the conversation that no live draft covers and that may be
+        drafted (never drafted, or a redraft was asked for)."""
+        rows = self.conn.execute(
+            f"SELECT t.* FROM tasks t WHERE t.conversation_id = ? AND {_DRAFTABLE_SQL} "  # noqa: S608
+            "ORDER BY t.id",
+            (conversation_id,),
+        ).fetchall()
+        return [TaskRow.from_row(row) for row in rows]
+
+    def draft_queue(self) -> list[str]:
+        """Conversations with draftable tasks and no live draft, oldest request first."""
+        rows = self.conn.execute(
+            f"""
+            SELECT t.conversation_id, MIN(m.received_at) AS first_request
+            FROM tasks t JOIN messages m ON m.id = t.source_message_id
+            WHERE {_DRAFTABLE_SQL}
+              AND NOT EXISTS (
+                SELECT 1 FROM drafts d
+                WHERE d.conversation_id = t.conversation_id AND d.status IN ({_LIVE_SQL})
+              )
+            GROUP BY t.conversation_id ORDER BY first_request, t.conversation_id
+            """  # noqa: S608 - fixed SQL only
+        ).fetchall()
+        return [r["conversation_id"] for r in rows]
+
+    def drafts_to_refresh(self) -> list[Draft]:
+        """Live drafts whose text is out of date: a newer inbound message in the thread (triaged,
+        not a meeting message) while it still covers an active task, or an open reply task in
+        the thread it does not cover yet. Drafts you edited, or whose last refresh failed, wait
+        for you (`redraft`, `run --retry-errors`)."""
+        due: list[Draft] = []
+        for draft in self._drafts(
+            "status IN ('created', 'stale') AND user_edited = 0 AND note IS NULL "
+            "AND conversation_id IS NOT NULL"
+        ):
+            assert draft.conversation_id is not None  # noqa: S101 - filtered above
+            active = any(
+                (t := self.get_task(tid)) is not None and t.status in ACTIVE_TASK_STATUSES
+                for tid in draft.task_ids
+            )
+            if (active and self._has_newer_inbound(draft)) or self.draftable_tasks(
+                draft.conversation_id
+            ):
+                due.append(draft)
+        return due
+
+    def _has_newer_inbound(self, draft: Draft) -> bool:
+        if draft.based_on_message_id is None:
+            return True  # never based on anything, or a redraft was asked for
+        return (
+            self.conn.execute(
+                f"""
+                SELECT 1 FROM messages m JOIN messages b ON b.id = ?
+                WHERE m.conversation_id = ? AND m.direction = 'in'
+                  AND m.triage_status != 'pending' AND m.message_kind NOT IN ({_MEETING_SQL})
+                  AND (m.received_at > b.received_at
+                       OR (m.received_at = b.received_at AND m.id > b.id))
+                LIMIT 1
+                """,  # noqa: S608 - fixed SQL only
+                (draft.based_on_message_id, draft.conversation_id),
+            ).fetchone()
+            is not None
+        )
+
+    def drafts_to_push(self) -> list[Draft]:
+        """Live drafts that still need an Outlook write: `creating` (resume), or local only."""
+        return self._drafts(
+            f"status IN ({_LIVE_SQL}) AND note IS NULL AND user_edited = 0 "
+            "AND conversation_id IS NOT NULL "
+            "AND (status = 'creating' OR graph_draft_id IS NULL)"
+        )
+
+    def drafts_for_rating(self) -> list[Draft]:
+        return self._drafts("status != 'failed' AND body_text != ''")
+
+    def newest_inbound(self, conversation_id: str) -> MessageRow | None:
+        """The newest inbound message a draft should account for: triaged, not a meeting
+        message."""
+        row = self.conn.execute(
+            f"""
+            SELECT * FROM messages
+            WHERE conversation_id = ? AND direction = 'in' AND triage_status != 'pending'
+              AND message_kind NOT IN ({_MEETING_SQL})
+            ORDER BY received_at DESC, id DESC LIMIT 1
+            """,  # noqa: S608 - fixed SQL only
+            (conversation_id,),
+        ).fetchone()
+        return None if row is None else MessageRow.from_row(row)
+
+    def reply_target(self, conversation_id: str) -> MessageRow | None:
+        """The message a new draft replies to: the latest inbound message in the conversation,
+        preferring mail that is still in the mailbox and is not a meeting message."""
+        row = self.conn.execute(
+            f"""
+            SELECT * FROM messages WHERE conversation_id = ? AND direction = 'in'
+            ORDER BY removed, message_kind IN ({_MEETING_SQL}), received_at DESC, id DESC
+            LIMIT 1
+            """,  # noqa: S608 - fixed SQL only
+            (conversation_id,),
+        ).fetchone()
+        return None if row is None else MessageRow.from_row(row)
+
+    def conversation_tail(self, conversation_id: str, limit: int = 3) -> list[MessageRow]:
+        """The last `limit` messages of a conversation, oldest first: inbound mail and your
+        replies (their Sent Items copies, not copies delivered to your Inbox)."""
+        rows = self.conn.execute(
+            """
+            SELECT * FROM messages
+            WHERE conversation_id = ? AND (direction = 'in' OR folder = 'sentitems')
+            ORDER BY received_at DESC, id DESC LIMIT ?
+            """,
+            (conversation_id, limit),
+        ).fetchall()
+        return [MessageRow.from_row(row) for row in reversed(rows)]
+
+    def style_examples(self, limit: int, *, min_chars: int = 40) -> list[str]:
+        """Text of your most recent replies in Sent Items, newest first, as style examples.
+
+        Replies only (the thread has an earlier inbound message), no meeting responses, nothing
+        shorter than `min_chars`, and never a draft this tool wrote, so drafts don't learn from
+        drafts.
+        """
+        if limit <= 0:
+            return []
+        rows = self.conn.execute(
+            f"""
+            SELECT COALESCE(NULLIF(m.unique_body_text, ''), m.body_text, '') AS text
+            FROM messages m
+            WHERE m.direction = 'out' AND m.folder = 'sentitems'
+              AND m.message_kind NOT IN ({_MEETING_SQL})
+              AND EXISTS (
+                SELECT 1 FROM messages i WHERE i.conversation_id = m.conversation_id
+                  AND i.direction = 'in' AND i.received_at < m.received_at
+              )
+              AND NOT EXISTS (SELECT 1 FROM drafts d WHERE d.graph_draft_id = m.id)
+              AND LENGTH(TRIM(COALESCE(NULLIF(m.unique_body_text, ''), m.body_text, ''))) >= ?
+            ORDER BY m.received_at DESC, m.id DESC LIMIT ?
+            """,  # noqa: S608 - fixed SQL only
+            (min_chars, limit),
+        ).fetchall()
+        return [r["text"].strip() for r in rows]
+
+    # writes
+
+    def create_draft(
+        self,
+        *,
+        conversation_id: str,
+        task_ids: Sequence[int],
+        body_text: str,
+        open_questions: Sequence[str],
+        model: str,
+        prompt: str,
+        reply_to_message_id: str,
+        based_on_message_id: str | None,
+        status: Literal["creating", "created"],
+    ) -> int | None:
+        """Store a new draft covering the tasks, which become drafted, in one transaction.
+
+        Status `creating` means it goes to Outlook next; `created` means local only. Applies
+        only to tasks that are still draftable, and only if the conversation has no live
+        draft; returns None (nothing written) otherwise.
+        """
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            if conn.execute(
+                f"SELECT 1 FROM drafts WHERE conversation_id = ? AND status IN ({_LIVE_SQL})",  # noqa: S608
+                (conversation_id,),
+            ).fetchone():
+                return None
+            ok = [
+                tid
+                for tid in task_ids
+                if conn.execute(
+                    f"SELECT 1 FROM tasks t WHERE t.id = ? AND {_DRAFTABLE_SQL}",  # noqa: S608
+                    (tid,),
+                ).fetchone()
+            ]
+            if not ok:
+                return None
+            cur = conn.execute(
+                """
+                INSERT INTO drafts (task_id, body_text, open_questions, model, prompt, status,
+                                    created_at, updated_at, conversation_id,
+                                    reply_to_message_id, based_on_message_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ok[0],
+                    body_text,
+                    json.dumps(list(open_questions)),
+                    model,
+                    prompt,
+                    status,
+                    now,
+                    now,
+                    conversation_id,
+                    reply_to_message_id,
+                    based_on_message_id,
+                ),
+            )
+            draft_id = cur.lastrowid
+            assert draft_id is not None  # noqa: S101 - INSERT always sets it
+            self._cover(draft_id, ok, now)
+        return draft_id
+
+    def _cover(self, draft_id: int, task_ids: Sequence[int], now: str) -> None:
+        """Link active tasks to a live draft; they become drafted. Inside a transaction."""
+        for tid in task_ids:
+            cur = self.conn.execute(
+                f"""
+                UPDATE tasks SET status = 'drafted', redraft_requested = 0, updated_at = ?
+                WHERE id = ? AND status IN ({_ACTIVE_SQL})
+                """,  # noqa: S608 - fixed SQL only
+                (now, tid),
+            )
+            if cur.rowcount:
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO draft_tasks (draft_id, task_id) VALUES (?, ?)",
+                    (draft_id, tid),
+                )
+
+    def create_failed_draft(
+        self,
+        *,
+        conversation_id: str,
+        task_ids: Sequence[int],
+        note: str,
+        model: str = "unknown",
+        prompt: str | None = None,
+    ) -> int:
+        """Record that drafting these tasks failed. They stay open and are not drafted again
+        until `run --retry-errors` re-queues them, so a bad thread costs no repeated calls."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO drafts (task_id, body_text, model, prompt, status, created_at,
+                                    updated_at, conversation_id, note)
+                VALUES (?, '', ?, ?, 'failed', ?, ?, ?, ?)
+                """,
+                (task_ids[0], model, prompt, now, now, conversation_id, note),
+            )
+            draft_id = cur.lastrowid
+            assert draft_id is not None  # noqa: S101 - INSERT always sets it
+            for tid in task_ids:
+                conn.execute(
+                    "INSERT OR IGNORE INTO draft_tasks (draft_id, task_id) VALUES (?, ?)",
+                    (draft_id, tid),
+                )
+                conn.execute(
+                    "UPDATE tasks SET redraft_requested = 0 WHERE id = ?",
+                    (tid,),
+                )
+        return draft_id
+
+    def begin_push(self, draft_id: int) -> bool:
+        """A local draft is about to be written to Outlook: `creating` from here on."""
+        return (
+            self.conn.execute(
+                """
+                UPDATE drafts SET status = 'creating', updated_at = ?
+                WHERE id = ? AND status IN ('created', 'stale') AND graph_draft_id IS NULL
+                  AND user_edited = 0
+                """,
+                (utc_now_iso(), draft_id),
+            ).rowcount
+            > 0
+        )
+
+    def record_graph_draft(
+        self, draft_id: int, *, graph_draft_id: str, quoted_html: str, change_key: str | None
+    ) -> bool:
+        """Store the Outlook draft's id and quote as soon as createReplyAll (or adoption)
+        returns, before anything else can fail."""
+        return (
+            self.conn.execute(
+                """
+                UPDATE drafts SET graph_draft_id = ?, quoted_html = ?, change_key = ?,
+                                  updated_at = ?
+                WHERE id = ? AND status = 'creating' AND graph_draft_id IS NULL
+                """,
+                (graph_draft_id, quoted_html, change_key, utc_now_iso(), draft_id),
+            ).rowcount
+            > 0
+        )
+
+    def finish_push(self, draft_id: int, change_key: str | None) -> bool:
+        return (
+            self.conn.execute(
+                """
+                UPDATE drafts SET status = 'created', change_key = ?, note = NULL, updated_at = ?
+                WHERE id = ? AND status = 'creating' AND graph_draft_id IS NOT NULL
+                """,
+                (change_key, utc_now_iso(), draft_id),
+            ).rowcount
+            > 0
+        )
+
+    def _end_draft(self, draft_id: int, status: DraftStatus, note: str) -> bool:
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            changed = conn.execute(
+                f"""
+                UPDATE drafts SET status = ?, note = ?, updated_at = ?
+                WHERE id = ? AND status IN ({_LIVE_SQL})
+                """,  # noqa: S608 - fixed SQL only
+                (status, note, now, draft_id),
+            ).rowcount
+            if changed:
+                self._reopen_undrafted_tasks([draft_id], now)
+        return changed > 0
+
+    def fail_draft(self, draft_id: int, note: str) -> bool:
+        """An Outlook write failed for good. Its tasks go back to open."""
+        return self._end_draft(draft_id, "failed", note)
+
+    def abandon_draft(self, draft_id: int, note: str) -> bool:
+        """You deleted the draft in Outlook. Its tasks go back to open and are not drafted
+        again unless you ask (`assistant redraft`)."""
+        return self._end_draft(draft_id, "abandoned", note)
+
+    def mark_stale(self, draft_id: int) -> bool:
+        return (
+            self.conn.execute(
+                "UPDATE drafts SET status = 'stale', updated_at = ? "
+                "WHERE id = ? AND status = 'created'",
+                (utc_now_iso(), draft_id),
+            ).rowcount
+            > 0
+        )
+
+    def flag_edited(self, draft_id: int) -> bool:
+        """You changed the draft in Outlook: it is never updated again. A pending redraft
+        request for its tasks lapses, since it could not be applied."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            changed = conn.execute(
+                """
+                UPDATE drafts SET status = 'stale', user_edited = 1, updated_at = ?
+                WHERE id = ? AND status IN ('created', 'stale')
+                """,
+                (now, draft_id),
+            ).rowcount
+            if changed:
+                conn.execute(
+                    "UPDATE tasks SET redraft_requested = 0 "
+                    "WHERE id IN (SELECT task_id FROM draft_tasks WHERE draft_id = ?)",
+                    (draft_id,),
+                )
+        return changed > 0
+
+    def save_draft_text(
+        self,
+        draft_id: int,
+        *,
+        body_text: str,
+        open_questions: Sequence[str],
+        model: str,
+        prompt: str,
+    ) -> bool:
+        """New text for a live draft, saved before it is written to Outlook. The draft stays
+        stale until `commit_refresh`."""
+        return (
+            self.conn.execute(
+                """
+                UPDATE drafts SET body_text = ?, open_questions = ?, model = ?, prompt = ?,
+                                  status = 'stale', updated_at = ?
+                WHERE id = ? AND status IN ('created', 'stale') AND user_edited = 0
+                """,
+                (
+                    body_text,
+                    json.dumps(list(open_questions)),
+                    model,
+                    prompt,
+                    utc_now_iso(),
+                    draft_id,
+                ),
+            ).rowcount
+            > 0
+        )
+
+    def commit_refresh(
+        self,
+        draft_id: int,
+        *,
+        based_on_message_id: str | None,
+        task_ids: Sequence[int],
+        change_key: str | None = None,
+    ) -> bool:
+        """The refreshed text is in place (in Outlook, or local only): the draft is current
+        again and covers `task_ids`."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            changed = conn.execute(
+                """
+                UPDATE drafts SET status = 'created', based_on_message_id = ?,
+                                  change_key = COALESCE(?, change_key), note = NULL,
+                                  updated_at = ?
+                WHERE id = ? AND status = 'stale' AND user_edited = 0
+                """,
+                (based_on_message_id, change_key, now, draft_id),
+            ).rowcount
+            if changed:
+                self._cover(draft_id, task_ids, now)
+        return changed > 0
+
+    def refresh_failed(self, draft_id: int, note: str) -> bool:
+        """The model or Outlook failed on a refresh. The draft keeps its last text and waits
+        for `run --retry-errors`."""
+        return (
+            self.conn.execute(
+                """
+                UPDATE drafts SET status = 'stale', note = ?, updated_at = ?
+                WHERE id = ? AND status IN ('created', 'stale')
+                """,
+                (note, utc_now_iso(), draft_id),
+            ).rowcount
+            > 0
+        )
+
+    def requeue_draft_errors(self) -> int:
+        """`run --retry-errors`: retry failed refreshes, resume failed Outlook writes, and
+        re-queue tasks whose drafting failed. Returns how many drafts or tasks were re-queued."""
+        now = utc_now_iso()
+        count = 0
+        with self.transaction() as conn:
+            count += conn.execute(
+                """
+                UPDATE drafts SET note = NULL, updated_at = ?
+                WHERE status IN ('created', 'stale') AND user_edited = 0 AND note IS NOT NULL
+                """,
+                (now,),
+            ).rowcount
+            latest = "d.id = (SELECT MAX(x.draft_id) FROM draft_tasks x WHERE x.task_id = t.id)"
+            # A draft that exists in Outlook but whose body PATCH failed: resume it.
+            resumable = conn.execute(
+                f"""
+                SELECT d.id, d.conversation_id FROM drafts d
+                WHERE d.status = 'failed' AND d.graph_draft_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1 FROM draft_tasks dt JOIN tasks t ON t.id = dt.task_id
+                    WHERE dt.draft_id = d.id AND t.status = 'open' AND {latest}
+                  )
+                ORDER BY d.id
+                """  # noqa: S608 - fixed SQL only
+            ).fetchall()
+            for row in resumable:
+                if conn.execute(
+                    f"SELECT 1 FROM drafts WHERE conversation_id = ? AND status IN ({_LIVE_SQL})",  # noqa: S608
+                    (row["conversation_id"],),
+                ).fetchone():
+                    continue
+                conn.execute(
+                    "UPDATE drafts SET status = 'creating', note = NULL, updated_at = ? "
+                    "WHERE id = ?",
+                    (now, row["id"]),
+                )
+                self._cover(row["id"], self._draft_task_ids(row["id"]), now)
+                count += 1
+            # Drafting failed before anything reached Outlook: draft the tasks again.
+            count += conn.execute(
+                f"""
+                UPDATE tasks SET redraft_requested = 1, updated_at = ?
+                WHERE redraft_requested = 0 AND status = 'open'
+                  AND kind IN ({_REPLY_KINDS_SQL})
+                  AND EXISTS (
+                    SELECT 1 FROM draft_tasks dt JOIN drafts d ON d.id = dt.draft_id
+                    WHERE dt.task_id = tasks.id AND d.status = 'failed'
+                      AND d.graph_draft_id IS NULL
+                      AND d.id = (SELECT MAX(x.draft_id) FROM draft_tasks x
+                                  WHERE x.task_id = tasks.id)
+                  )
+                """,  # noqa: S608 - fixed SQL only
+                (now,),
+            ).rowcount
+        return count
+
+    def request_redraft(self, task_id: int) -> tuple[TaskRow, Draft | None]:
+        """`assistant redraft`: ask for a new draft for an open reply task.
+
+        Without a live draft, the task is drafted on the next run. With one, that draft is
+        refreshed in place on the next run, unless you edited it in Outlook (it is never
+        overwritten) or deleted it (then a new one is created). Returns the task and its live
+        draft, if any. Raises TaskNotFound or TaskStateError.
+        """
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            if row is None:
+                raise TaskNotFound(task_id)
+            if row["status"] not in ACTIVE_TASK_STATUSES:
+                raise TaskStateError(f"task {task_id} is {row['status']}")
+            if row["kind"] not in REPLY_TASK_KINDS:
+                raise TaskStateError(
+                    f"task {task_id} is an action task; only reply tasks get drafts"
+                )
+            conn.execute(
+                "UPDATE tasks SET redraft_requested = 1, updated_at = ? WHERE id = ?",
+                (now, task_id),
+            )
+            live = conn.execute(
+                f"SELECT id FROM drafts WHERE conversation_id = ? AND status IN ({_LIVE_SQL})",  # noqa: S608
+                (row["conversation_id"],),
+            ).fetchone()
+            if live is not None:
+                conn.execute(
+                    """
+                    UPDATE drafts SET based_on_message_id = NULL, user_edited = 0, note = NULL,
+                      status = CASE WHEN status = 'creating' THEN status ELSE 'stale' END,
+                      updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now, live["id"]),
+                )
+        task = self.get_task(task_id)
+        assert task is not None  # noqa: S101 - just read
+        return task, None if live is None else self.get_draft(live["id"])
+
+
+def _sql_list(values: Iterable[str]) -> str:
+    """A SQL list literal from fixed, trusted constants (never user or mail data)."""
+    return ", ".join(f"'{v}'" for v in values)
+
+
+_LIVE_SQL = _sql_list(LIVE_DRAFT_STATUSES)
+_ACTIVE_SQL = _sql_list(ACTIVE_TASK_STATUSES)
+_REPLY_KINDS_SQL = _sql_list(REPLY_TASK_KINDS)
+_MEETING_SQL = _sql_list(("meeting_request", "meeting_response", "meeting_cancel"))
+# Open reply tasks no live draft covers, never drafted or with a redraft asked for. Uses alias t.
+_DRAFTABLE_SQL = f"""(
+  t.status = 'open' AND t.kind IN ({_REPLY_KINDS_SQL})
+  AND NOT EXISTS (
+    SELECT 1 FROM draft_tasks dl JOIN drafts dd ON dd.id = dl.draft_id
+    WHERE dl.task_id = t.id AND dd.status IN ({_LIVE_SQL})
+  )
+  AND (t.redraft_requested = 1
+       OR NOT EXISTS (SELECT 1 FROM draft_tasks da WHERE da.task_id = t.id))
+)"""  # noqa: S608 - fixed constants only

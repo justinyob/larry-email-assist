@@ -1,8 +1,8 @@
 """A fake llama-server for pipeline tests, served through respx.
 
-Decides triage by message subject, returns scripted extraction results, and judges resolution
-by task title, so tests control the model's answers. Records every stage call with its decoded
-DATA payload for assertions.
+Decides triage by message subject, returns scripted extraction results, judges resolution by
+task title and writes drafts keyed by the first task's title, so tests control the model's
+answers. Records every stage call with its decoded DATA payload for assertions.
 """
 
 from __future__ import annotations
@@ -36,6 +36,10 @@ class FakeModel:
     tasks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     # Task title -> (verdict, note) for the resolve stage. Unknown titles are "no".
     verdicts: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # First task title -> (body, open_questions) for the draft stage. Unknown titles get a body
+    # naming every task, plus a counter so each draft text differs.
+    drafts: dict[str, tuple[str, list[str]]] = field(default_factory=dict)
+    draft_count: int = 0
     # Stages whose every reply is invalid JSON.
     invalid: set[str] = field(default_factory=set)
     # Stages where the server drops the connection.
@@ -91,8 +95,15 @@ class FakeModel:
                 for t in self.tasks.get(payload["message"]["subject"], [])
             ]
             content = json.dumps({"tasks": tasks})
+        elif stage == "draft":
+            self.draft_count += 1
+            titles = [t["title"] for t in payload["tasks"]]
+            body, questions = self.drafts.get(
+                titles[0], (f"Draft {self.draft_count}: " + "; ".join(titles) + ".", [])
+            )
+            content = json.dumps({"body": body, "open_questions": questions, "sources_used": []})
         else:
-            raise AssertionError(f"Phase 2 should not call stage {stage}")
+            raise AssertionError(f"Phase 3 should not call stage {stage}")
         reply = load_fixture("llm_chat_triage_ok.json")
         reply["choices"][0]["message"]["content"] = content
         return httpx.Response(200, json=reply)

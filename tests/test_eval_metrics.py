@@ -1,4 +1,4 @@
-"""Triage and resolve metric arithmetic."""
+"""Triage, resolve and draft metric arithmetic."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import pytest
 from assistant.evals.metrics import (
     EvalCase,
     ResolveCase,
+    draft_metrics,
     misses,
     resolve_metrics,
     triage_metrics,
@@ -94,3 +95,15 @@ def test_resolve_metrics_pass_and_empty() -> None:
     assert resolve_metrics([resolve_case("yes", "yes") for _ in range(10)]).passed
     empty = resolve_metrics([])
     assert empty.accuracy is None and not empty.passed
+
+
+def test_draft_metrics_share_rated_4_or_5_by_group() -> None:
+    m = draft_metrics([(5, "a"), (4, "a"), (3, "a"), (2, "b"), (4, "b")])
+    assert (m.ratings, m.good) == (5, 3)
+    assert m.good_share == pytest.approx(0.6)
+    assert m.mean_score == pytest.approx(3.6)
+    assert m.passed  # 0.60 meets the target
+    assert [(g.name, g.ratings, g.good) for g in m.groups] == [("a", 3, 2), ("b", 2, 1)]
+    assert not draft_metrics([(4, "a"), (3, "a")]).passed
+    empty = draft_metrics([])
+    assert empty.good_share is None and not empty.passed

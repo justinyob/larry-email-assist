@@ -7,7 +7,8 @@ incoming asks into a to-do list, and drafts replies for review. All inference ru
 
 **Status:** Phases 0 and 1 are done (read-only sync of Inbox and Sent Items, prefilter, triage
 and task extraction, task list, triage eval). Phase 2 (check-off from Sent Items) is built and
-waiting for its resolver eval on the work machine.
+waiting for its resolver eval on the work machine. Phase 3 (reply drafts) is built and waiting
+for its checks on the work machine (docs/DEPLOY.md, step 10).
 
 ## Safety properties
 
@@ -19,8 +20,10 @@ waiting for its resolver eval on the work machine.
 - The LLM client only talks to a loopback URL. Mail content goes only in the user turn,
   JSON-encoded inside nonce-tagged `DATA` markers. It never goes in a system prompt.
 - `data/` (database, token cache, logs), `models/` and `.env` are git-ignored.
-- Phases 1 and 2 are read-only against Microsoft 365: the token has `Mail.Read` only, and the
-  sync issues GET requests only. Check-off changes local task state, nothing in the mailbox.
+- Phases 1 and 2 are read-only against Microsoft 365. Phase 3 adds `Mail.ReadWrite` for reply
+  drafts, and its only writes are createReplyAll and a PATCH of a draft whose id is recorded in
+  the local `drafts` table. Drafts stay local until you set `ASSISTANT_DRAFTS_TO_OUTLOOK=true`.
+  A draft you edited in Outlook is never overwritten, and nothing is ever sent.
 
 ## Setup
 
@@ -38,8 +41,8 @@ cp .env.example .env             # then fill in tenant id, client id, your name 
 ### Entra app registration
 
 Single-tenant public client, redirect URI `http://localhost` (Mobile and desktop platform).
-Delegated scopes so far: `User.Read`, `Mail.Read` and `offline_access`. Do not pass `offline_access` in
-code, because MSAL adds it and raises an error on reserved scopes. If you want `--device-code`
+Delegated scopes so far: `User.Read`, `Mail.Read`, `Mail.ReadWrite` and `offline_access`. Do not
+pass `offline_access` in code, because MSAL adds it and raises an error on reserved scopes. If you want `--device-code`
 sign-in, also turn on **Allow public client flows**. Some tenants block device-code sign-in
 with Conditional Access.
 
@@ -144,9 +147,49 @@ How Phase 2 works (`pipeline/resolve.py`):
 - `reopen` undoes a wrong closure. If a reply closed it automatically, the case goes into
   `data/evalset/resolve_labels.jsonl` with the verdict you give (`partial` by default).
 
-**Sharing output with Claude Code.** `sync`, `run`, `reopen` and `eval run` print counts, ids
-and metrics only, never mail content. `tasks` and `eval label` show subjects, names, bodies and
-resolver notes: don't paste them anywhere.
+Phase 3:
+
+```sh
+uv run assistant run --once              # the cycle now also writes reply drafts
+uv run assistant tasks                   # each task shows its draft: local only, in Outlook, edited...
+uv run assistant redraft 12              # a new draft for task #12 (e.g. after you deleted one)
+uv run assistant eval rate               # rate drafts 1-5, blind; share rated 4-5 (target 0.60)
+uv run assistant eval rate --summary     # just the metric
+uv run assistant llm-check --stage draft # the draft schema with prompt draft.v2
+```
+
+How Phase 3 works (`pipeline/draft.py`, `graph/drafts.py`):
+
+- Each cycle runs sync, triage, check-off, then **drafts**. One draft per conversation answers
+  every open reply task in it (kind `reply` or `both`; action-only tasks get none). Its tasks
+  become `drafted`.
+- The model (prompt `draft.v2`) sees the tasks, the last three messages of the thread, and
+  four of your recent sent replies as style examples (`ASSISTANT_STYLE_EXAMPLES`). It must not
+  invent facts: anything missing becomes `[CONFIRM: ...]`, and code adds any placeholder the
+  model left out to the draft's open questions.
+- With `ASSISTANT_DRAFTS_TO_OUTLOOK=false` (the default) drafts stay in the local database:
+  review them with `tasks` and `eval rate`. With `true`, each draft is created with
+  createReplyAll on the latest inbound message, tagged with the `AI draft` category, and a
+  PATCH then puts the text above Outlook's own quoted thread. Drafts written locally earlier
+  are pushed then too.
+- A follow-up in the thread (once triaged) refreshes the same draft in place, and covers any
+  new reply task. First the draft is read back: if you edited it (its `changeKey` changed) it
+  is flagged and never touched again; if you deleted it, it is marked abandoned and not
+  redrafted unless you run `redraft`; if you sent it, check-off handles it from Sent Items. The
+  quote stays on the message the draft was first created on.
+- createReplyAll can't be repeated safely and the tool may never delete, so the draft row is
+  saved before the POST and the Outlook id as soon as it returns. After a crash, the tool
+  first looks in Drafts for a tagged draft in that thread that it does not know yet, and adopts
+  it, so there is never a second draft. Untagged drafts are never adopted.
+- A task is drafted automatically once. After you delete or send its draft, or the model fails
+  on it, it gets a new draft only through `redraft` (or `run --retry-errors` for failures).
+- When a draft goes out, check-off (Phase 2) matches it in Sent Items by its immutable id or
+  its text and marks it `sent`.
+
+**Sharing output with Claude Code.** `sync`, `run`, `eval run` and `eval rate --summary`
+print counts, ids and metrics only, never mail content. `tasks`, `eval label` and `eval rate`
+(while rating) show subjects, names, bodies, draft text and resolver notes, and `done`,
+`dismiss`, `reopen` and `redraft` echo the task title: don't paste them anywhere.
 
 `llm-check` runs as a synthetic identity on invented messages. It turns off the client's retry,
 so any first-attempt failure counts. Its 20 runs cycle through five different inputs per stage

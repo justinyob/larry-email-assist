@@ -27,8 +27,10 @@ log = logging.getLogger(__name__)
 # Scopes per phase (docs/PLAN.md access table). Never Mail.Send.
 PHASE_0_SCOPES: tuple[str, ...] = ("User.Read",)
 PHASE_1_SCOPES: tuple[str, ...] = (*PHASE_0_SCOPES, "Mail.Read")
+# Phase 3: reply drafts (createReplyAll, PATCH on our own drafts). Mail.ReadWrite cannot send.
+PHASE_3_SCOPES: tuple[str, ...] = (*PHASE_1_SCOPES, "Mail.ReadWrite")
 # What this build asks for. Adding a scope makes the next sign-in ask for consent again.
-SCOPES: tuple[str, ...] = PHASE_1_SCOPES
+SCOPES: tuple[str, ...] = PHASE_3_SCOPES
 RESERVED_SCOPES = frozenset({"openid", "profile", "offline_access"})
 FORBIDDEN_SCOPES = frozenset({"mail.send", "mail.send.shared"})
 

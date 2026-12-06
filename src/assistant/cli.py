@@ -23,6 +23,7 @@ from assistant.config import (
 )
 from assistant.db.store import (
     ACTIVE_TASK_STATUSES,
+    Draft,
     Store,
     TaskNotFound,
     TaskStateError,
@@ -47,7 +48,16 @@ from assistant.evals.label import (
     resolve_labels_path,
     stored_prediction,
 )
-from assistant.evals.metrics import POSITIVE, misses, triage_metrics
+from assistant.evals.metrics import POSITIVE, draft_metrics, misses, triage_metrics
+from assistant.evals.rate import (
+    SCORES,
+    append_rating,
+    load_ratings,
+    rating_candidates,
+    rating_for,
+    ratings_path,
+    render_draft_case,
+)
 from assistant.evals.run import (
     EvalReport,
     ResolveEvalReport,
@@ -56,15 +66,17 @@ from assistant.evals.run import (
     write_report,
     write_resolve_report,
 )
-from assistant.graph.allowlist import ForbiddenGraphRequest
+from assistant.graph.allowlist import ForbiddenGraphRequest, no_owned_drafts
 from assistant.graph.auth import Authenticator, AuthError, build_token_cache
 from assistant.graph.client import GraphClient, GraphError, GraphUser, get_me
+from assistant.graph.drafts import GraphDrafts
 from assistant.graph.mail import GraphMailSource, GraphProtocolError
 from assistant.llm.check import BenchReport, CheckReport, run_bench, run_llm_check
 from assistant.llm.client import LLMCallFailed, LLMClient, LLMUnavailable
 from assistant.llm.schemas import STAGES, Category, Stage, Verdict
 from assistant.llm.smoke import SMOKE_IDENTITY
 from assistant.mailbox import DeltaReset
+from assistant.pipeline.draft import DraftProcessor
 from assistant.pipeline.prefilter import Owner, compile_patterns
 from assistant.pipeline.resolve import ResolveProcessor
 from assistant.pipeline.runner import CycleResult, Runner
@@ -74,10 +86,11 @@ from assistant.pipeline.triage import TriageProcessor
 app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
-    help="Local email assistant: sync mail, triage it into tasks on a local model.",
+    help="Local email assistant: sync mail, triage it into tasks and draft replies on a local "
+    "model.",
 )
 eval_app = typer.Typer(
-    no_args_is_help=True, help="Label your mail and measure triage and check-off."
+    no_args_is_help=True, help="Label your mail, rate drafts, and measure triage and check-off."
 )
 app.add_typer(eval_app, name="eval")
 
@@ -272,15 +285,23 @@ def _identity(settings: Settings, me: GraphUser) -> UserIdentity:
 
 
 @contextmanager
-def _session(settings: Settings, *, device_code: bool) -> Iterator[Session]:
-    """Sign in (interactively if the cache lacks a token or consent) and read /me."""
+def _session(
+    settings: Settings, *, device_code: bool, store: Store | None = None
+) -> Iterator[Session]:
+    """Sign in (interactively if the cache lacks a token or consent) and read /me.
+
+    With a store, the Graph client may PATCH the drafts recorded in it (and no others).
+    """
     tenant_id, client_id = settings.require_graph_app()
     cache = build_token_cache(
         settings.token_cache_path, allow_plaintext=settings.allow_plaintext_token_cache
     )
     auth = Authenticator(tenant_id, client_id, token_cache=cache)
     auth.token(interactive=True, device_code=device_code, echo=typer.echo)
-    graph = GraphClient(auth.token_silent)
+    graph = GraphClient(
+        auth.token_silent,
+        is_owned_draft=store.owns_draft if store is not None else no_owned_drafts,
+    )
     try:
         me = get_me(graph)
         yield Session(
@@ -316,7 +337,7 @@ def sync(device_code: DeviceCode = False) -> None:
     settings = _settings()
     store = Store.open(settings.db_path)
     try:
-        with _session(settings, device_code=device_code) as session:
+        with _session(settings, device_code=device_code, store=store) as session:
             since = datetime.now(UTC) - timedelta(days=settings.backfill_days)
             results = sync_all(store, session.source, session.owner, since=since)
         pending = store.triage_status_counts().get("pending", 0)
@@ -358,7 +379,21 @@ def _print_cycle(result: CycleResult) -> None:
         line += f", {r.errors} error(s)"
     if r.requeued:
         line += f", {r.requeued} re-queued"
-    if t.paused or r.paused:
+    d = result.drafts
+    if d is not None:
+        line += f"; drafts: {d.created} new, {d.refreshed} refreshed, {d.pushed} to Outlook"
+        for count, label in (
+            (d.adopted, "recovered"),
+            (d.edited, "edited by you"),
+            (d.abandoned, "deleted by you"),
+            (d.errors, "error(s)"),
+            (d.requeued, "re-queued"),
+        ):
+            if count:
+                line += f", {count} {label}"
+        if d.graph_error:
+            line += f" (Outlook unreachable: {d.graph_error})"
+    if t.paused or r.paused or (d is not None and d.paused):
         line += "; PAUSED: llama-server not ready, messages stay pending"
     typer.echo(line)
 
@@ -368,7 +403,10 @@ def run(
     once: Annotated[bool, typer.Option("--once", help="One cycle, then exit.")] = False,
     retry_errors: Annotated[
         bool,
-        typer.Option("--retry-errors", help="Re-queue messages whose triage or check-off failed."),
+        typer.Option(
+            "--retry-errors",
+            help="Re-queue messages whose triage or check-off failed, and drafts that failed.",
+        ),
     ] = False,
     requeue_rule: Annotated[
         PrefilterRuleName | None,
@@ -377,13 +415,22 @@ def run(
             help="Re-triage messages this prefilter rule skipped (e.g. after narrowing it).",
         ),
     ] = None,
+    push_limit: Annotated[
+        int | None,
+        typer.Option(
+            "--push-limit",
+            min=0,
+            help="Write at most N drafts to Outlook per cycle (e.g. 1 to check the first one).",
+        ),
+    ] = None,
     device_code: DeviceCode = False,
 ) -> None:
-    """Sync, triage, extract tasks and check off answered ones, every poll interval."""
+    """Sync, triage, extract tasks, check off answered ones and draft replies, every poll
+    interval."""
     settings = _settings()
     store = Store.open(settings.db_path)
     try:
-        with _session(settings, device_code=device_code) as session:
+        with _session(settings, device_code=device_code, store=store) as session:
             llm = LLMClient(
                 settings.llm_base_url,
                 session.identity,
@@ -396,13 +443,27 @@ def run(
                 processor = TriageProcessor(
                     store, llm, session.owner, compile_patterns(settings.automated_sender_patterns)
                 )
+                drafter = DraftProcessor(
+                    store,
+                    llm,
+                    outlook=GraphDrafts(session.graph) if settings.drafts_to_outlook else None,
+                    category=settings.draft_category,
+                    style_examples=settings.style_examples,
+                    push_limit=push_limit,
+                )
                 runner_ = Runner(
                     store=store,
                     source=session.source,
                     processor=processor,
                     resolver=ResolveProcessor(store, llm),
+                    drafter=drafter,
                     owner=session.owner,
                     backfill_days=settings.backfill_days,
+                )
+                typer.echo(
+                    f"Drafts: Outlook Drafts folder, category {settings.draft_category!r}."
+                    if settings.drafts_to_outlook
+                    else "Drafts: local only (ASSISTANT_DRAFTS_TO_OUTLOOK=false)."
                 )
                 if not once:
                     typer.echo(f"Polling every {settings.poll_interval_s} s. Ctrl+C to stop.")
@@ -438,7 +499,7 @@ def tasks(
         bool, typer.Option("--all", help="Include done and dismissed tasks.")
     ] = False,
 ) -> None:
-    """List open tasks: requester, subject, age, stale flag, latest note and a link."""
+    """List open tasks: requester, subject, age, stale flag, latest note, draft and a link."""
     settings = _settings()
     store = Store.open(settings.db_path)
     try:
@@ -448,6 +509,7 @@ def tasks(
         items = store.list_tasks(statuses)
         counts = store.triage_status_counts()
         resolve_counts = store.resolve_status_counts()
+        drafts = store.latest_drafts_by_task()
     finally:
         store.close()
     now = datetime.now(UTC)
@@ -465,8 +527,23 @@ def tasks(
         typer.echo(f"       re:   {item.subject or '(no subject)'}")
         if t.resolution_note:
             typer.echo(f"       note: {t.resolution_note.splitlines()[-1]}")
+        if t.id in drafts:
+            typer.echo(f"       draft: {_draft_state(drafts[t.id], t.id)}")
         if item.web_link:
             typer.echo(f"       {item.web_link}")
+    failed_drafts = {
+        d.id
+        for item in items
+        if item.task.status in ACTIVE_TASK_STATUSES
+        and (d := drafts.get(item.task.id)) is not None
+        and (d.status == "failed" or (d.is_live and d.note and not d.user_edited))
+    }
+    if failed_drafts:
+        typer.secho(
+            f"{len(failed_drafts)} draft(s) failed. Retry with "
+            "`assistant run --once --retry-errors`.",
+            fg="yellow",
+        )
     if resolve_counts.get("error"):
         typer.secho(
             f"{resolve_counts['error']} sent repl(ies) failed check-off. Retry with "
@@ -481,6 +558,29 @@ def tasks(
         )
     if counts.get("pending"):
         typer.echo(f"{counts['pending']} message(s) waiting for triage.")
+
+
+def _draft_state(draft: Draft, task_id: int) -> str:
+    """One line on a task's latest draft, for `assistant tasks`."""
+    questions = len(draft.open_questions)
+    asks = f"; {questions} open question(s)" if questions else ""
+    if draft.status == "failed":
+        return f"#{draft.id} failed ({draft.note or 'unknown error'})"
+    if draft.status == "sent":
+        return f"#{draft.id} sent"
+    if draft.status == "abandoned":
+        if draft.note == "deleted in Outlook":
+            return f"#{draft.id} deleted in Outlook; `assistant redraft {task_id}` for a new one"
+        return f"#{draft.id} not used"
+    if draft.user_edited:
+        return f"#{draft.id} in Outlook, edited by you (no longer updated){asks}"
+    if draft.note:
+        return f"#{draft.id} not refreshed ({draft.note}){asks}"
+    if draft.status == "creating":
+        return f"#{draft.id} being written to Outlook{asks}"
+    where = "in Outlook" if draft.in_outlook else "local only"
+    stale = ", refresh pending" if draft.status == "stale" else ""
+    return f"#{draft.id} {where}{stale}{asks}"
 
 
 def _close(task_id: int, status: Literal["done", "dismissed"], note: str) -> None:
@@ -510,6 +610,35 @@ def done(task_id: TaskId) -> None:
 def dismiss(task_id: TaskId) -> None:
     """Mark a task as not a real task."""
     _close(task_id, "dismissed", "dismissed by hand")
+
+
+@app.command()
+def redraft(task_id: TaskId) -> None:
+    """Ask for a new reply draft for a task, on the next `run`.
+
+    For a task whose draft you deleted in Outlook, or that was never drafted again after a
+    send, this drafts it anew. If the task's draft is live, it is refreshed in place instead;
+    a draft you edited in Outlook is never overwritten (delete it there first).
+    """
+    settings = _settings()
+    store = Store.open(settings.db_path)
+    try:
+        task, live = store.request_redraft(task_id)
+    except (TaskNotFound, TaskStateError) as exc:
+        message = f"No task #{task_id}." if isinstance(exc, TaskNotFound) else str(exc)
+        typer.secho(message, fg="red", err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        store.close()
+    if live is None:
+        typer.echo(f"#{task.id} will get a new draft on the next run: {task.title}")
+    elif live.in_outlook:
+        typer.echo(
+            f"#{task.id}: draft #{live.id} is refreshed on the next run. If you edited it in "
+            "Outlook it is left alone; delete it there for a new one."
+        )
+    else:
+        typer.echo(f"#{task.id}: draft #{live.id} is rewritten on the next run.")
 
 
 class ReopenVerdict(StrEnum):
@@ -929,4 +1058,82 @@ def _eval_run_resolve(settings: Settings, limit: int | None, device_code: bool) 
     saved = write_resolve_report(report, settings.evals_dir)
     _print_resolve_eval(report, str(saved))
     if not report.metrics.passed:
+        raise typer.Exit(1)
+
+
+# -- eval rate (Phase 3) ---------------------------------------------------------------------
+
+
+def _ask_score() -> int | Literal["s", "q"]:
+    typer.echo("1 poor ... 5 send as is (after filling placeholders)   s skip   q quit")
+    while True:
+        choice = typer.prompt("Score").strip().lower()
+        if choice in {"s", "q"}:
+            return choice  # type: ignore[return-value]
+        if choice.isdigit() and int(choice) in SCORES:
+            return int(choice)
+        typer.echo("Choose 1-5, s or q.")
+
+
+def _print_draft_summary(settings: Settings) -> bool:
+    ratings = list(load_ratings(ratings_path(settings.evalset_dir)).values())
+    m = draft_metrics([(r.score, f"{r.model}  {r.prompt or '-'}") for r in ratings])
+    typer.echo(f"ratings: {m.ratings}")
+    if not ratings:
+        return False
+    for check in m.checks():
+        value = "-" if check.value is None else f"{check.value:.3f}"
+        verdict = "PASS" if check.passed else "FAIL"
+        typer.secho(
+            f"  {verdict}  {check.name:<40}{value:>8}  (target >= {check.target:g})",
+            fg="green" if check.passed else "red",
+        )
+    mean = "-" if m.mean_score is None else f"{m.mean_score:.2f}"
+    spread = ", ".join(f"{s}: {m.scores.get(s, 0)}" for s in SCORES)
+    typer.echo(f"  mean score {mean}; scores {spread}")
+    typer.echo("by model and prompt:")
+    for g in m.groups:
+        share = "-" if g.good_share is None else f"{g.good_share:.3f}"
+        typer.echo(f"  {g.name}: {g.ratings} rated, {share} rated 4 or 5")
+    return m.passed
+
+
+@eval_app.command("rate")
+def eval_rate(
+    count: Annotated[int, typer.Option(min=1, help="Drafts to rate this session.")] = 10,
+    seed: Annotated[int | None, typer.Option(help="Sampling seed.")] = None,
+    summary: Annotated[
+        bool, typer.Option("--summary", help="Only print the draft-quality metric.")
+    ] = False,
+) -> None:
+    """Rate reply drafts 1-5, blind, then print the share rated 4 or 5 (target 0.60).
+
+    Shows each draft's tasks, the last three thread messages and the draft text, without the
+    model name. Scores go to data/evalset/draft_ratings.jsonl. A refreshed draft can be rated
+    again. Exits non-zero when the target is not met.
+    """
+    settings = _settings()
+    if not summary:
+        path = ratings_path(settings.evalset_dir)
+        ratings = load_ratings(path)
+        store = Store.open(settings.db_path)
+        try:
+            cases = rating_candidates(store, set(ratings), count, seed=seed)
+            typer.echo(f"{len(ratings)} draft(s) rated so far; {len(cases)} to show.")
+            added = 0
+            for draft in cases:
+                typer.echo("=" * 78)
+                typer.echo(render_draft_case(store, draft))
+                typer.echo("-" * 78)
+                score = _ask_score()
+                if score == "q":
+                    break
+                if score == "s":
+                    continue
+                append_rating(path, rating_for(draft, score))
+                added += 1
+        finally:
+            store.close()
+        typer.echo(f"Saved {added} rating(s) to {path}.")
+    if not _print_draft_summary(settings):
         raise typer.Exit(1)

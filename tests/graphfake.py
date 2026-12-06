@@ -1,7 +1,9 @@
-"""A fake Microsoft Graph for the Phase 1 tests, served through respx.
+"""A fake Microsoft Graph for the pipeline tests, served through respx.
 
-Answers only the GET paths the sync needs, from the synthetic fixtures in tests/fixtures/delta/.
-Any non-GET request fails the test: the sync is read-only.
+Answers the GET paths the sync needs, from the synthetic fixtures in tests/fixtures/delta/, and
+the Phase 3 draft calls: createReplyAll, PATCH of a draft it created, GET of a draft, and the
+Drafts folder listing. Any other write fails the test, and so does a PATCH of anything that is
+not one of its drafts (the allow-list should have refused it before sending).
 """
 
 from __future__ import annotations
@@ -9,6 +11,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -43,6 +46,45 @@ DEFAULT_UNIQUE_BODIES: dict[str, str] = {
 }
 
 Override = Callable[[httpx.Request], httpx.Response | None]
+QUOTE_MARK = "divRplyFwdMsg"
+
+
+@dataclass
+class FakeDraft:
+    id: str
+    conversation_id: str
+    reply_to: str
+    categories: list[str]
+    body_html: str
+    change_key: str
+    created: datetime = field(default_factory=lambda: datetime.now(UTC).replace(microsecond=0))
+    is_draft: bool = True
+    deleted: bool = False
+    versions: int = 1
+
+    def touch(self) -> None:
+        self.versions += 1
+        self.change_key = f"CK-{self.id}-{self.versions}"
+
+    def json(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "conversationId": self.conversation_id,
+            "categories": list(self.categories),
+            "createdDateTime": self.created.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "isDraft": self.is_draft,
+            "changeKey": self.change_key,
+            "body": {"contentType": "html", "content": self.body_html},
+        }
+
+
+def quote_html(message_id: str) -> str:
+    """What the fake's createReplyAll puts in the body: a synthetic native quote."""
+    return (
+        '<html><head><meta charset="utf-8"></head><body>'
+        f'<div id="{QUOTE_MARK}">From: Alex Doe</div>'
+        f"<blockquote>Original message {message_id}</blockquote></body></html>"
+    )
 
 
 def relative_dates(value: Any, now: datetime) -> Any:
@@ -63,6 +105,12 @@ class FakeGraph:
         self.messages = dict(DEFAULT_MESSAGES)
         self.unique_bodies = dict(DEFAULT_UNIQUE_BODIES)
         self.requests: list[httpx.Request] = []
+        self.drafts: dict[str, FakeDraft] = {}
+        # message id -> conversation id, for the drafts createReplyAll makes.
+        self.conversations: dict[str, str] = {}
+        # message id -> id createReplyAll gives its draft (else a generated one).
+        self.draft_id_for: dict[str, str] = {}
+        self.missing_messages: set[str] = set()  # createReplyAll on these returns 404
         # Called first for every request; return a response to override the default.
         self.overrides: list[Override] = []
 
@@ -76,7 +124,6 @@ class FakeGraph:
     # -- dispatch ----------------------------------------------------------------------------
 
     def handle(self, request: httpx.Request) -> httpx.Response:
-        assert request.method == "GET", f"sync must be read-only, got {request.method}"
         self.requests.append(request)
         for override in self.overrides:
             response = override(request)
@@ -84,6 +131,12 @@ class FakeGraph:
                 return response
         path = request.url.path
         params = request.url.params
+        if request.method != "GET":
+            return self._write(request, path)
+        if path == "/v1.0/me/mailFolders/drafts/messages":
+            return self._list_drafts(params)
+        if (m := re.fullmatch(r"/v1\.0/me/messages/([^/]+)", path)) and m.group(1) in self.drafts:
+            return self._get_draft(m.group(1))
         if path == "/v1.0/me":
             return httpx.Response(200, json=ME)
         if m := re.fullmatch(r"/v1\.0/me/mailFolders/(inbox|sentitems)", path):
@@ -122,10 +175,92 @@ class FakeGraph:
             return httpx.Response(200, json=self.fixture(self.messages[message_id]))
         return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
 
+    # -- drafts ------------------------------------------------------------------------------
+
+    def _write(self, request: httpx.Request, path: str) -> httpx.Response:
+        if request.method == "POST" and (
+            m := re.fullmatch(r"/v1\.0/me/messages/([^/]+)/createReplyAll", path)
+        ):
+            body = json.loads(request.content or b"{}")
+            assert "comment" not in body, "the text goes in by PATCH, never in comment"
+            assert "body" not in body.get("message", {}), "body and comment are never sent"
+            return self._create_reply_all(m.group(1), body.get("message", {}))
+        if request.method == "PATCH" and (m := re.fullmatch(r"/v1\.0/me/messages/([^/]+)", path)):
+            draft = self.drafts.get(m.group(1))
+            assert draft is not None, f"PATCH of a message this fake did not create: {path}"
+            if draft.deleted:
+                return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+            assert draft.is_draft, "PATCH of a sent message"
+            body = json.loads(request.content)
+            assert set(body) <= {"body", "categories"}, body
+            if "body" in body:
+                assert body["body"]["contentType"] == "html"
+                draft.body_html = body["body"]["content"]
+            if "categories" in body:
+                draft.categories = list(body["categories"])
+            draft.touch()
+            return httpx.Response(200, json=draft.json())
+        raise AssertionError(f"unexpected Graph write: {request.method} {path}")
+
+    def _create_reply_all(self, message_id: str, message: dict[str, Any]) -> httpx.Response:
+        if message_id in self.missing_messages:
+            return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+        generated = f"AAMkSynthDraft{len(self.drafts) + 1:03d}="
+        draft_id = self.draft_id_for.get(message_id, generated)
+        draft = FakeDraft(
+            id=draft_id,
+            conversation_id=self.conversations.get(message_id, f"conv-of-{message_id}"),
+            reply_to=message_id,
+            categories=list(message.get("categories", [])),
+            body_html=quote_html(message_id),
+            change_key=f"CK-{draft_id}-1",
+        )
+        self.drafts[draft_id] = draft
+        return httpx.Response(201, json=draft.json())
+
+    def _get_draft(self, draft_id: str) -> httpx.Response:
+        draft = self.drafts[draft_id]
+        if draft.deleted:
+            return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+        return httpx.Response(200, json=draft.json())
+
+    def _list_drafts(self, params: httpx.QueryParams) -> httpx.Response:
+        assert "$filter" not in params, "filters on conversationId/categories are undocumented"
+        live = sorted(
+            (d for d in self.drafts.values() if not d.deleted and d.is_draft),
+            key=lambda d: d.created,
+            reverse=True,
+        )
+        return httpx.Response(200, json={"value": [d.json() for d in live]})
+
+    def add_user_draft(self, conversation_id: str, *, categories: list[str] | None = None) -> str:
+        """A draft you wrote yourself (not via the tool)."""
+        draft_id = f"AAMkUserDraft{len(self.drafts) + 1:03d}="
+        self.drafts[draft_id] = FakeDraft(
+            id=draft_id,
+            conversation_id=conversation_id,
+            reply_to="",
+            categories=categories or [],
+            body_html="<html><body>my own words</body></html>",
+            change_key=f"CK-{draft_id}-1",
+        )
+        return draft_id
+
     # -- inspection --------------------------------------------------------------------------
 
     def delta_requests(self) -> list[httpx.Request]:
         return [r for r in self.requests if "/messages/delta" in r.url.path]
+
+    def writes(self, method: str | None = None) -> list[httpx.Request]:
+        return [
+            r for r in self.requests if r.method != "GET" and (method is None or r.method == method)
+        ]
+
+    def posts(self) -> list[httpx.Request]:
+        return self.writes("POST")
+
+    def patches(self) -> list[httpx.Request]:
+        return self.writes("PATCH")
 
 
 def fail_once(predicate: Callable[[httpx.Request], bool], response: httpx.Response) -> Override:

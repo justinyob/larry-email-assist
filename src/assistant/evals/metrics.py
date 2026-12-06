@@ -1,4 +1,4 @@
-"""Triage and resolve metrics and targets (docs/PLAN.md, eval section).
+"""Triage, resolve and draft metrics and targets (docs/PLAN.md, eval section).
 
 Recall and precision treat needs_reply and action_for_me as one positive class: confusing the
 two still puts the message on your list, which is what the recall target protects.
@@ -18,6 +18,8 @@ TARGET_PRECISION = 0.80
 TARGET_SCHEMA_VALID = 1.0
 TARGET_MEDIAN_S = 10.0
 TARGET_RESOLVE_ACCURACY = 0.90
+TARGET_DRAFT_GOOD_SHARE = 0.60  # share of drafts you rate 4 or 5 out of 5
+GOOD_DRAFT_SCORE = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,4 +173,57 @@ def resolve_metrics(cases: Sequence[ResolveCase]) -> ResolveMetrics:
         wrong_closures=sum(1 for c in cases if c.predicted == "yes" and c.label != "yes"),
         missed_closures=sum(1 for c in cases if c.label == "yes" and c.predicted != "yes"),
         confusion=confusion,
+    )
+
+
+# -- drafts ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class DraftGroup:
+    name: str  # model, or model + prompt
+    ratings: int
+    good: int
+
+    @property
+    def good_share(self) -> float | None:
+        return _ratio(self.good, self.ratings)
+
+
+@dataclass(frozen=True, slots=True)
+class DraftMetrics:
+    ratings: int
+    good: int
+    mean_score: float | None
+    scores: Counter[int]
+    groups: list[DraftGroup]
+
+    @property
+    def good_share(self) -> float | None:
+        return _ratio(self.good, self.ratings)
+
+    def checks(self) -> list[Check]:
+        return [Check("drafts rated 4 or 5", self.good_share, TARGET_DRAFT_GOOD_SHARE)]
+
+    @property
+    def passed(self) -> bool:
+        return all(c.passed for c in self.checks())
+
+
+def draft_metrics(rated: Sequence[tuple[int, str]]) -> DraftMetrics:
+    """`rated` is (score, group) per rating; groups are model and prompt, compared after the
+    fact (the rating itself is blind)."""
+    groups: dict[str, list[int]] = {}
+    for score, group in rated:
+        groups.setdefault(group, []).append(score)
+    scores = [score for score, _ in rated]
+    return DraftMetrics(
+        ratings=len(scores),
+        good=sum(1 for s in scores if s >= GOOD_DRAFT_SCORE),
+        mean_score=statistics.mean(scores) if scores else None,
+        scores=Counter(scores),
+        groups=[
+            DraftGroup(name, len(v), sum(1 for s in v if s >= GOOD_DRAFT_SCORE))
+            for name, v in sorted(groups.items())
+        ],
     )

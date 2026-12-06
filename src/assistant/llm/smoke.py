@@ -246,11 +246,11 @@ def _smoke_inputs() -> dict[Stage, list[BaseModel]]:
             PlanResearchInput(task=t[4]),
         ],
         "draft": [
-            DraftInput(task=t[0], thread=[m[0]], research_hits=[HITS[1]], style_examples=STYLE),
-            DraftInput(task=t[1], thread=[m[1]], style_examples=STYLE),
-            DraftInput(task=t[2], thread=[m[1]], style_examples=STYLE[:1]),
-            DraftInput(task=t[3], thread=[m[4]], research_hits=[HITS[0]], style_examples=STYLE),
-            DraftInput(task=t[4], research_hits=[HITS[2]], style_examples=STYLE),
+            DraftInput(tasks=[t[0]], thread=[m[0]], research_hits=[HITS[1]], style_examples=STYLE),
+            DraftInput(tasks=[t[1], t[2]], thread=[m[1]], style_examples=STYLE),  # one reply, two
+            DraftInput(tasks=[t[1]], thread=[m[1], r[1]], style_examples=STYLE[:1]),  # follow-up
+            DraftInput(tasks=[t[3]], thread=[m[4]], research_hits=[HITS[0]], style_examples=STYLE),
+            DraftInput(tasks=[t[4]], research_hits=[HITS[2]], style_examples=STYLE),
         ],
     }
 

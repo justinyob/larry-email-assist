@@ -110,7 +110,8 @@ class PlanResearchInput(_Strict):
 
 
 class DraftInput(_Strict):
-    task: TaskInput
+    # Every open reply task in the conversation: one draft answers them all (Phase 3).
+    tasks: list[TaskInput] = Field(min_length=1, max_length=10)
     thread: list[MessageInput] = Field(default_factory=list, max_length=3)
     research_hits: list[ResearchHitInput] = Field(default_factory=list)
     style_examples: list[str] = Field(default_factory=list, max_length=5)
