@@ -299,6 +299,58 @@ If one sender is pure noise (a newsletter, say), list it in `.env` so it skips t
 ASSISTANT_AUTOMATED_SENDER_PATTERNS=["^newsletter@example\\.com$"]
 ```
 
+## 9. Phase 2: check-off from Sent Items
+
+No new scopes: Phase 2 uses the same `Mail.Read` sync. Update and run:
+
+```powershell
+git checkout main
+git pull
+uv sync
+uv run assistant run --once
+```
+
+The database upgrades itself (schema version 2 to 3, adding the `resolutions` table) the first
+time any command opens it. Nothing is lost. The first cycle checks every reply in the 14-day
+backfill whose thread has an open task, so expect one model call per (task, reply) pair
+(about 2 s each), then only new replies after that.
+
+The `run` line now ends with the check-off counts, for example
+`check-off: 3 sent repl(ies), 2 by model, 1 closed, 1 partial`. `tasks` shows `[stale]` on
+tasks older than 7 days (`ASSISTANT_STALE_TASK_DAYS` in `.env`) and the latest note under a
+task the resolver kept open.
+
+If a task was closed by mistake, reopen it. That also adds the case to the resolve eval set:
+
+```powershell
+uv run assistant reopen 12                # the reply addressed it, but something is still owed
+uv run assistant reopen 12 --verdict no   # the reply did not address it at all
+```
+
+### Resolver eval
+
+Let `assistant run` work for a few days first, so there are judged replies to label. Then
+label at least 20 (task, reply) pairs, with a mix of closed, partial and unchanged tasks:
+
+```powershell
+uv run assistant eval label --stage resolve --count 20
+uv run assistant eval label --stage resolve --count 10 --blind   # some without the prediction
+uv run assistant eval run --stage resolve
+```
+
+`eval label --stage resolve` shows the task, the request it came from and the reply you sent,
+with the resolver's verdict and note. Enter confirms it; `n` lets you choose 1 yes, 2 partial
+or 3 no. `yes` means the reply fully answered or completed the task. `partial` means it
+addressed the task but something is still owed (a holding reply, part of the answer, or a
+promise to do the work). `no` means it didn't address this task.
+
+`eval run --stage resolve` re-judges every labelled pair with the current prompt and prints
+verdict accuracy (target 0.90 or higher), schema-valid rate and median seconds, plus two error
+counts: *wrong closures* (closed although something was still owed, the costly mistake) and
+*missed closures* (left open although resolved, one click to fix). Reopens are included and
+counted. Output is metrics and counts only, so it's safe to paste back into Claude Code.
+Per-pair results go to `data/evals/resolve-*.json`.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -320,3 +372,5 @@ ASSISTANT_AUTOMATED_SENDER_PATTERNS=["^newsletter@example\\.com$"]
 | `HTTP 403` on `mail folder delta` | `Mail.Read` is not consented or not on the app registration. Check *API permissions*, then run `whoami` again. |
 | `run` prints `PAUSED: llama-server not ready` | Start llama-server. Messages wait as pending and are processed on the next cycle. |
 | `tasks` warns that messages failed triage | The model returned invalid JSON twice for them. Run `uv run assistant run --once --retry-errors`. |
+| `tasks` warns that sent replies failed check-off | Same cause, for the resolver. `uv run assistant run --once --retry-errors` re-queues them too; pairs already judged are not repeated. |
+| `reopen` says the task is already open | Only done or dismissed tasks can be reopened. |

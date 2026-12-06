@@ -26,7 +26,7 @@ ME = {
     "userPrincipalName": "jordan.sample@example.onmicrosoft.com",
 }
 
-_DAYS_AGO = re.compile(r"^@days_ago:(\d+)$")
+_AGO = re.compile(r"^@(days|hours)_ago:(\d+)$")
 
 # Page key -> fixture file. Keys: (folder, token) where token is "initial" or a state token.
 DEFAULT_PAGES: dict[tuple[str, str], str] = {
@@ -50,8 +50,8 @@ def relative_dates(value: Any, now: datetime) -> Any:
         return {k: relative_dates(v, now) for k, v in value.items()}
     if isinstance(value, list):
         return [relative_dates(v, now) for v in value]
-    if isinstance(value, str) and (m := _DAYS_AGO.match(value)):
-        stamp = now - timedelta(days=int(m.group(1)))
+    if isinstance(value, str) and (m := _AGO.match(value)):
+        stamp = now - timedelta(**{m.group(1): int(m.group(2))})
         return stamp.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return value
 

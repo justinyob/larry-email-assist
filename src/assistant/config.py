@@ -96,6 +96,9 @@ class Settings(BaseSettings):
     llm_extra_max_tokens: int = Field(default=0, ge=0)
 
     poll_interval_s: int = Field(default=120, ge=10)
+    # Open tasks older than this many days (from when the request arrived) are flagged stale in
+    # `assistant tasks`. Flagged only, never closed.
+    stale_task_days: int = Field(default=7, ge=1)
     # First sync only: how many days of mail to fetch (docs/PLAN.md open decision; default 14).
     backfill_days: int = Field(default=14, ge=1, le=365)
     # Graph does not document uniqueBody in a delta $select. If the first sync fails with HTTP

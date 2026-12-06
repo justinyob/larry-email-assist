@@ -1,7 +1,8 @@
 """A fake llama-server for pipeline tests, served through respx.
 
-Decides triage by message subject and returns scripted extraction results, so tests control the
-model's answers. Records every stage call with its decoded DATA payload for assertions.
+Decides triage by message subject, returns scripted extraction results, and judges resolution
+by task title, so tests control the model's answers. Records every stage call with its decoded
+DATA payload for assertions.
 """
 
 from __future__ import annotations
@@ -33,6 +34,8 @@ class FakeModel:
     categories: dict[str, str] = field(default_factory=dict)
     # Subject -> extracted tasks (dicts in ExtractedTask shape, missing keys filled in).
     tasks: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    # Task title -> (verdict, note) for the resolve stage. Unknown titles are "no".
+    verdicts: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Stages whose every reply is invalid JSON.
     invalid: set[str] = field(default_factory=set)
     # Stages where the server drops the connection.
@@ -65,11 +68,13 @@ class FakeModel:
         self.calls.append(Call(stage, payload, system))
         if stage in self.unreachable:
             raise httpx.ConnectError("connection refused")
-        subject = payload["message"]["subject"]
         if stage in self.invalid:
             content = "not json"
+        elif stage == "resolve":
+            verdict, note = self.verdicts.get(payload["task"]["title"], ("no", "Not addressed."))
+            content = json.dumps({"resolved": verdict, "note": note})
         elif stage == "triage":
-            category = self.categories.get(subject, "fyi")
+            category = self.categories.get(payload["message"]["subject"], "fyi")
             content = json.dumps(
                 {"category": category, "addressed_to_me": True, "reason": "Synthetic reason."}
             )
@@ -83,11 +88,11 @@ class FakeModel:
                     "question_text": None,
                 }
                 | t
-                for t in self.tasks.get(subject, [])
+                for t in self.tasks.get(payload["message"]["subject"], [])
             ]
             content = json.dumps({"tasks": tasks})
         else:
-            raise AssertionError(f"Phase 1 should not call stage {stage}")
+            raise AssertionError(f"Phase 2 should not call stage {stage}")
         reply = load_fixture("llm_chat_triage_ok.json")
         reply["choices"][0]["message"]["content"] = content
         return httpx.Response(200, json=reply)

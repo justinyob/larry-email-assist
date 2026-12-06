@@ -1,4 +1,4 @@
-"""Triage metrics and targets (docs/PLAN.md, eval section).
+"""Triage and resolve metrics and targets (docs/PLAN.md, eval section).
 
 Recall and precision treat needs_reply and action_for_me as one positive class: confusing the
 two still puts the message on your list, which is what the recall target protects.
@@ -17,6 +17,7 @@ TARGET_RECALL = 0.95
 TARGET_PRECISION = 0.80
 TARGET_SCHEMA_VALID = 1.0
 TARGET_MEDIAN_S = 10.0
+TARGET_RESOLVE_ACCURACY = 0.90
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,3 +106,69 @@ def triage_metrics(cases: Sequence[EvalCase]) -> TriageMetrics:
 def misses(cases: Sequence[EvalCase]) -> list[EvalCase]:
     """Labelled actionable messages that did not come out actionable."""
     return [c for c in cases if c.label in POSITIVE and c.predicted not in POSITIVE]
+
+
+# -- resolve -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ResolveCase:
+    key: str
+    message_id: str
+    task_id: int
+    label: str
+    predicted: str | None  # None when the model returned no valid output
+    source: str  # "model" or "failed"
+    latency_ms: int | None = None
+    attempts: int | None = None
+    blind: bool = True
+    from_reopen: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ResolveMetrics:
+    cases: int
+    accuracy: float | None
+    schema_valid: float | None
+    first_attempt_valid: float | None
+    median_latency_s: float | None
+    # A task closed although something was still owed: the costly error (a missed request).
+    wrong_closures: int
+    # A task left open although the reply resolved it: costs one click.
+    missed_closures: int
+    confusion: dict[str, Counter[str]] = field(default_factory=dict)
+
+    def checks(self) -> list[Check]:
+        return [
+            Check("verdict accuracy", self.accuracy, TARGET_RESOLVE_ACCURACY),
+            Check("schema-valid output", self.schema_valid, TARGET_SCHEMA_VALID),
+            Check(
+                "median resolve seconds per model call",
+                self.median_latency_s,
+                TARGET_MEDIAN_S,
+                higher_is_better=False,
+            ),
+        ]
+
+    @property
+    def passed(self) -> bool:
+        return all(c.passed for c in self.checks())
+
+
+def resolve_metrics(cases: Sequence[ResolveCase]) -> ResolveMetrics:
+    valid = [c for c in cases if c.source == "model"]
+    first = [c for c in valid if c.attempts == 1]
+    latencies = [c.latency_ms / 1000 for c in valid if c.latency_ms is not None]
+    confusion: dict[str, Counter[str]] = {}
+    for c in cases:
+        confusion.setdefault(c.label, Counter())[c.predicted or "(invalid)"] += 1
+    return ResolveMetrics(
+        cases=len(cases),
+        accuracy=_ratio(sum(1 for c in cases if c.predicted == c.label), len(cases)),
+        schema_valid=_ratio(len(valid), len(cases)),
+        first_attempt_valid=_ratio(len(first), len(cases)),
+        median_latency_s=statistics.median(latencies) if latencies else None,
+        wrong_closures=sum(1 for c in cases if c.predicted == "yes" and c.label != "yes"),
+        missed_closures=sum(1 for c in cases if c.label == "yes" and c.predicted != "yes"),
+        confusion=confusion,
+    )

@@ -1,4 +1,4 @@
--- Assistant state. Schema version 2 (PRAGMA user_version); see MIGRATIONS in store.py.
+-- Assistant state. Schema version 3 (PRAGMA user_version); see MIGRATIONS in store.py.
 -- Every pipeline stage reads its work queue from a status column, so a crash resumes cleanly.
 -- Applied by store.apply_schema(); safe to run more than once.
 
@@ -31,7 +31,10 @@ CREATE TABLE IF NOT EXISTS messages (
   triage_category      TEXT,
   triage_json          TEXT,
   resolve_status       TEXT                -- outbound only: pending | done | skipped | error;
-                                           -- NULL for inbound. Phase 2 work queue.
+                                           -- NULL for inbound. Phase 2 work queue: done means
+                                           -- the resolver judged it, skipped means no model
+                                           -- call was needed (no matching tasks, not in Sent
+                                           -- Items, or a meeting response).
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, received_at);
 CREATE INDEX IF NOT EXISTS idx_messages_triage ON messages(triage_status);
@@ -92,3 +95,20 @@ CREATE TABLE IF NOT EXISTS llm_calls (
   error              TEXT,
   created_at         TEXT NOT NULL
 );
+
+-- One resolver verdict per (task, sent reply), added in v3. The unique pair makes resolution
+-- idempotent: a reply that is re-queued (e.g. after a late triage) never re-judges a pair or
+-- appends the same note twice. reopened_at marks a `yes` you overrode with `assistant reopen`.
+CREATE TABLE IF NOT EXISTS resolutions (
+  id           INTEGER PRIMARY KEY,
+  task_id      INTEGER NOT NULL REFERENCES tasks(id),
+  message_id   TEXT NOT NULL REFERENCES messages(id),
+  verdict      TEXT NOT NULL,              -- yes | partial | no
+  note         TEXT,
+  prompt       TEXT,
+  model        TEXT,
+  created_at   TEXT NOT NULL,
+  reopened_at  TEXT,
+  UNIQUE (task_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_resolutions_message ON resolutions(message_id);

@@ -98,6 +98,9 @@ class ExtractInput(_Strict):
 
 class ResolveInput(_Strict):
     task: TaskInput
+    # The message the task was extracted from, so a short reply ("Approved.") can be judged
+    # against the actual ask. None when it is no longer stored.
+    request: MessageInput | None = None
     reply: MessageInput
 
 

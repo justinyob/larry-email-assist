@@ -181,7 +181,7 @@ def test_synthetic_inputs_use_reserved_domains_only() -> None:
                 ), address
 
 
-LATEST_PROMPT = {"triage": 2, "extract": 1, "resolve": 1, "plan_research": 1, "draft": 1}
+LATEST_PROMPT = {"triage": 2, "extract": 1, "resolve": 2, "plan_research": 1, "draft": 1}
 
 
 def test_older_prompt_versions_stay_loadable() -> None:

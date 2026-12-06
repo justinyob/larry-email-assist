@@ -30,27 +30,43 @@ from assistant.db.store import (
 )
 from assistant.evals.label import (
     CATEGORIES,
+    VERDICTS,
+    ResolveCandidate,
     StoredPrediction,
     TriageLabel,
     append_label,
+    append_resolve_label,
     candidates,
     labels_path,
     load_labels,
+    load_resolve_labels,
     render_message,
+    render_resolve_case,
+    resolve_candidates,
+    resolve_label_for,
+    resolve_labels_path,
     stored_prediction,
 )
 from assistant.evals.metrics import POSITIVE, misses, triage_metrics
-from assistant.evals.run import EvalReport, run_triage_eval, write_report
+from assistant.evals.run import (
+    EvalReport,
+    ResolveEvalReport,
+    run_resolve_eval,
+    run_triage_eval,
+    write_report,
+    write_resolve_report,
+)
 from assistant.graph.allowlist import ForbiddenGraphRequest
 from assistant.graph.auth import Authenticator, AuthError, build_token_cache
 from assistant.graph.client import GraphClient, GraphError, GraphUser, get_me
 from assistant.graph.mail import GraphMailSource, GraphProtocolError
 from assistant.llm.check import BenchReport, CheckReport, run_bench, run_llm_check
 from assistant.llm.client import LLMCallFailed, LLMClient, LLMUnavailable
-from assistant.llm.schemas import STAGES, Category, Stage
+from assistant.llm.schemas import STAGES, Category, Stage, Verdict
 from assistant.llm.smoke import SMOKE_IDENTITY
 from assistant.mailbox import DeltaReset
 from assistant.pipeline.prefilter import Owner, compile_patterns
+from assistant.pipeline.resolve import ResolveProcessor
 from assistant.pipeline.runner import CycleResult, Runner
 from assistant.pipeline.sync import sync_all
 from assistant.pipeline.triage import TriageProcessor
@@ -60,7 +76,9 @@ app = typer.Typer(
     add_completion=False,
     help="Local email assistant: sync mail, triage it into tasks on a local model.",
 )
-eval_app = typer.Typer(no_args_is_help=True, help="Label your mail and measure triage.")
+eval_app = typer.Typer(
+    no_args_is_help=True, help="Label your mail and measure triage and check-off."
+)
 app.add_typer(eval_app, name="eval")
 
 # Errors that stop a command with a message instead of a traceback.
@@ -225,7 +243,7 @@ def llm_check(
         raise typer.Exit(1)
 
 
-# -- Phase 1: sync, run, tasks, done, dismiss ------------------------------------------------
+# -- Phase 1 and 2: sync, run, tasks, done, dismiss, reopen ----------------------------------
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,7 +349,16 @@ def _print_cycle(result: CycleResult) -> None:
         line += f", {t.errors} error(s)"
     if t.requeued:
         line += f", {t.requeued} re-queued"
-    if t.paused:
+    r = result.resolve
+    line += (
+        f"; check-off: {r.checked} sent repl(ies), {r.judged} by model, {r.closed} closed, "
+        f"{r.partial} partial"
+    )
+    if r.errors:
+        line += f", {r.errors} error(s)"
+    if r.requeued:
+        line += f", {r.requeued} re-queued"
+    if t.paused or r.paused:
         line += "; PAUSED: llama-server not ready, messages stay pending"
     typer.echo(line)
 
@@ -340,7 +367,8 @@ def _print_cycle(result: CycleResult) -> None:
 def run(
     once: Annotated[bool, typer.Option("--once", help="One cycle, then exit.")] = False,
     retry_errors: Annotated[
-        bool, typer.Option("--retry-errors", help="Re-queue messages whose triage failed.")
+        bool,
+        typer.Option("--retry-errors", help="Re-queue messages whose triage or check-off failed."),
     ] = False,
     requeue_rule: Annotated[
         PrefilterRuleName | None,
@@ -351,7 +379,7 @@ def run(
     ] = None,
     device_code: DeviceCode = False,
 ) -> None:
-    """Sync, triage and extract tasks every poll interval (Ctrl+C to stop)."""
+    """Sync, triage, extract tasks and check off answered ones, every poll interval."""
     settings = _settings()
     store = Store.open(settings.db_path)
     try:
@@ -372,6 +400,7 @@ def run(
                     store=store,
                     source=session.source,
                     processor=processor,
+                    resolver=ResolveProcessor(store, llm),
                     owner=session.owner,
                     backfill_days=settings.backfill_days,
                 )
@@ -409,7 +438,7 @@ def tasks(
         bool, typer.Option("--all", help="Include done and dismissed tasks.")
     ] = False,
 ) -> None:
-    """List open tasks: requester, subject, age and a link to the message."""
+    """List open tasks: requester, subject, age, stale flag, latest note and a link."""
     settings = _settings()
     store = Store.open(settings.db_path)
     try:
@@ -418,20 +447,32 @@ def tasks(
         )
         items = store.list_tasks(statuses)
         counts = store.triage_status_counts()
+        resolve_counts = store.resolve_status_counts()
     finally:
         store.close()
     now = datetime.now(UTC)
+    stale_after = timedelta(days=settings.stale_task_days)
     if not items:
         typer.echo("No open tasks." if not include_closed else "No tasks.")
     for item in items:
         t = item.task
-        status = "" if t.status == "open" else f" [{t.status}]"
+        flags = "" if t.status == "open" else f" [{t.status}]"
+        if t.status in ACTIVE_TASK_STATUSES and now - item.received_at >= stale_after:
+            flags += " [stale]"
         due = f"  due {t.due_date}" if t.due_date else ""
-        typer.echo(f"#{t.id:<5}{_age(item.received_at, now):>5}  {t.title}{status}{due}")
+        typer.echo(f"#{t.id:<5}{_age(item.received_at, now):>5}  {t.title}{flags}{due}")
         typer.echo(f"       from: {t.requester or '-'}")
         typer.echo(f"       re:   {item.subject or '(no subject)'}")
+        if t.resolution_note:
+            typer.echo(f"       note: {t.resolution_note.splitlines()[-1]}")
         if item.web_link:
             typer.echo(f"       {item.web_link}")
+    if resolve_counts.get("error"):
+        typer.secho(
+            f"{resolve_counts['error']} sent repl(ies) failed check-off. Retry with "
+            "`assistant run --once --retry-errors`.",
+            fg="yellow",
+        )
     if counts.get("error"):
         typer.secho(
             f"{counts['error']} message(s) failed triage. Retry with "
@@ -471,9 +512,71 @@ def dismiss(task_id: TaskId) -> None:
     _close(task_id, "dismissed", "dismissed by hand")
 
 
+class ReopenVerdict(StrEnum):
+    partial = "partial"
+    no = "no"
+
+
+@app.command()
+def reopen(
+    task_id: TaskId,
+    verdict: Annotated[
+        ReopenVerdict,
+        typer.Option(
+            help="What the reply that closed it really was, for the eval set: partial (it "
+            "addressed the task but something is still owed) or no (it did not address it)."
+        ),
+    ] = ReopenVerdict.partial,
+) -> None:
+    """Reopen a task closed by mistake.
+
+    If a sent reply closed it automatically, the case is added to the resolve eval set
+    (data/evalset/) with the verdict you give.
+    """
+    settings = _settings()
+    store = Store.open(settings.db_path)
+    try:
+        task, resolution = store.reopen_task(task_id)
+    except (TaskNotFound, TaskStateError) as exc:
+        message = f"No task #{task_id}." if isinstance(exc, TaskNotFound) else str(exc)
+        typer.secho(message, fg="red", err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        store.close()
+    typer.echo(f"#{task.id} reopened: {task.title}")
+    if resolution is not None:
+        path = resolve_labels_path(settings.evalset_dir)
+        append_resolve_label(
+            path,
+            resolve_label_for(
+                task,
+                resolution.message_id,
+                verdict.value,  # type: ignore[arg-type]  # partial | no
+                shown_prediction=resolution.verdict,
+                source="reopen",
+            ),
+        )
+        typer.echo(f"Logged for the resolve eval as {verdict.value} (was {resolution.verdict}).")
+
+
 # -- eval ------------------------------------------------------------------------------------
 
 _MENU = "  ".join(f"{n} {c}" for n, c in enumerate(CATEGORIES, start=1)) + "  s skip  q quit"
+_VERDICT_MENU = "  ".join(f"{n} {v}" for n, v in enumerate(VERDICTS, start=1)) + "  s skip  q quit"
+
+
+class EvalStage(StrEnum):
+    triage = "triage"
+    resolve = "resolve"
+
+
+StageOption = Annotated[
+    EvalStage,
+    typer.Option(
+        help="triage: inbound categories and tasks. resolve: whether your sent replies "
+        "resolved their tasks."
+    ),
+]
 
 
 Choice = Category | Literal["s", "q"]
@@ -538,15 +641,25 @@ def eval_label(
     ] = None,
     seed: Annotated[int | None, typer.Option(help="Sampling seed.")] = None,
     blind: Annotated[
-        bool, typer.Option("--blind", help="Hide the stored prediction; choose every category.")
+        bool, typer.Option("--blind", help="Hide the stored prediction; choose every answer.")
     ] = False,
+    stage: StageOption = EvalStage.triage,
 ) -> None:
-    """Show stored inbound messages and record the right category and tasks for each.
+    """Show stored messages and record the right answer for each.
+
+    triage (default): an inbound message; record its category and expected tasks.
+    resolve: a task, its request and the reply you sent; record whether the reply resolved it.
 
     By default the stored prediction is shown and Enter confirms it. Seeing it first can bias
     you toward agreeing, so do some sessions with --blind; `eval run` reports both.
     """
     settings = _settings()
+    if stage is EvalStage.resolve:
+        if message_id:
+            typer.secho("--message-id applies to --stage triage only.", fg="red", err=True)
+            raise typer.Exit(2)
+        _eval_label_resolve(settings, count, seed, blind)
+        return
     path = labels_path(settings.evalset_dir)
     labels = load_labels(path)
     store = Store.open(settings.db_path)
@@ -591,6 +704,110 @@ def eval_label(
     typer.echo(f"Saved {added} label(s) to {path}.")
 
 
+def _ask_verdict() -> Verdict | Literal["s", "q"]:
+    typer.echo(_VERDICT_MENU)
+    while True:
+        choice = typer.prompt("Resolved?").strip().lower()
+        if choice in {"s", "q"}:
+            return choice  # type: ignore[return-value]
+        if choice.isdigit() and 1 <= int(choice) <= len(VERDICTS):
+            return VERDICTS[int(choice) - 1]
+        typer.echo(f"Choose 1-{len(VERDICTS)}, s or q.")
+
+
+def _review_verdict(case: ResolveCandidate) -> Verdict | Literal["s", "q"]:
+    typer.echo(f"Predicted: {case.resolution.verdict}  ({case.resolution.note or 'no note'})")
+    typer.echo("Enter or y: correct   n: wrong   s: skip   q: quit")
+    while (
+        answer := typer.prompt("Correct?", default="y", show_default=False).strip().lower()
+    ) not in {"y", "n", "s", "q"}:
+        typer.echo("Answer y, n, s or q.")
+    if answer in ("s", "q"):
+        return answer  # type: ignore[return-value]
+    if answer == "n":
+        return _ask_verdict()
+    return case.resolution.verdict
+
+
+def _eval_label_resolve(settings: Settings, count: int, seed: int | None, blind: bool) -> None:
+    path = resolve_labels_path(settings.evalset_dir)
+    labels = load_resolve_labels(path)
+    store = Store.open(settings.db_path)
+    try:
+        cases = resolve_candidates(store, set(labels), count, seed=seed)
+    finally:
+        store.close()
+    typer.echo(f"{len(labels)} reply(ies) labelled so far; {len(cases)} to show.")
+    if not cases:
+        typer.echo("Nothing to label yet: `assistant run` has not judged any sent replies.")
+        return
+    if not blind:
+        typer.secho(
+            "Predictions are shown. Check each one: agreeing too readily inflates accuracy. "
+            "Use --blind for some sessions.",
+            fg="yellow",
+        )
+    added = 0
+    for case in cases:
+        typer.echo("=" * 78)
+        typer.echo(render_resolve_case(case))
+        typer.echo("-" * 78)
+        outcome = _ask_verdict() if blind else _review_verdict(case)
+        if outcome == "q":
+            break
+        if outcome == "s":
+            continue
+        append_resolve_label(
+            path,
+            resolve_label_for(
+                case.task,
+                case.reply.id,
+                outcome,
+                shown_prediction=None if blind else case.resolution.verdict,
+            ),
+        )
+        added += 1
+    typer.echo(f"Saved {added} label(s) to {path}.")
+
+
+def _print_resolve_eval(report: ResolveEvalReport, saved: str) -> None:
+    m = report.metrics
+    typer.echo(f"model: {report.model}   prompt: {report.prompt_version}")
+    reopened = sum(1 for c in report.cases if c.from_reopen)
+    typer.echo(
+        f"cases: {m.cases} ({reopened} from reopens); labels without a stored sent reply: "
+        f"{report.not_found}"
+    )
+    for check in m.checks():
+        value = "-" if check.value is None else f"{check.value:.3f}"
+        op = ">=" if check.higher_is_better else "<="
+        verdict = "PASS" if check.passed else "FAIL"
+        typer.secho(
+            f"  {verdict}  {check.name:<40}{value:>8}  (target {op} {check.target:g})",
+            fg="green" if check.passed else "red",
+        )
+    first = "-" if m.first_attempt_valid is None else f"{m.first_attempt_valid:.3f}"
+    typer.echo(f"  first-attempt schema-valid: {first}")
+    typer.echo(
+        f"wrong closures (closed, but something was still owed): {m.wrong_closures}; "
+        f"missed closures (left open, but resolved): {m.missed_closures}"
+    )
+    typer.echo("confusion (label -> predicted):")
+    for label in VERDICTS:
+        if label in m.confusion:
+            row = ", ".join(f"{p} {n}" for p, n in sorted(m.confusion[label].items()))
+            typer.echo(f"  {label:<8} {row}")
+    blind = [c for c in report.cases if c.blind]
+    if len(blind) < len(report.cases):
+        correct = sum(1 for c in blind if c.predicted == c.label)
+        accuracy = f"{correct / len(blind):.3f}" if blind else "-"
+        typer.echo(
+            f"labels: {len(report.cases) - len(blind)} confirmed against a shown prediction, "
+            f"{len(blind)} blind; accuracy on blind labels only: {accuracy}"
+        )
+    typer.echo(f"report: {saved}")
+
+
 def _print_eval(report: EvalReport, saved: str) -> None:
     m = report.metrics
     typer.echo(f"model: {report.model}   prompt: {report.prompt_version}")
@@ -631,12 +848,19 @@ def _print_eval(report: EvalReport, saved: str) -> None:
 def eval_run(
     limit: Annotated[int | None, typer.Option(min=1, help="Evaluate at most N labels.")] = None,
     device_code: DeviceCode = False,
+    stage: StageOption = EvalStage.triage,
 ) -> None:
-    """Triage every labelled message (prefilter + model) and compare with your labels.
+    """Run the pipeline on every label and compare with your answers.
+
+    triage (default): prefilter + triage model on each labelled message.
+    resolve: the resolve model on each labelled (task, sent reply) pair.
 
     Prints metrics and counts only, never mail content, so the output is safe to share.
     """
     settings = _settings()
+    if stage is EvalStage.resolve:
+        _eval_run_resolve(settings, limit, device_code)
+        return
     labels = list(load_labels(labels_path(settings.evalset_dir)).values())[:limit]
     if not labels:
         typer.secho("No labels yet. Run `assistant eval label` first.", fg="red", err=True)
@@ -669,5 +893,40 @@ def eval_run(
         store.close()
     saved = write_report(report, settings.evals_dir)
     _print_eval(report, str(saved))
+    if not report.metrics.passed:
+        raise typer.Exit(1)
+
+
+def _eval_run_resolve(settings: Settings, limit: int | None, device_code: bool) -> None:
+    labels = list(load_resolve_labels(resolve_labels_path(settings.evalset_dir)).values())[:limit]
+    if not labels:
+        typer.secho(
+            "No resolve labels yet. Run `assistant eval label --stage resolve` first.",
+            fg="red",
+            err=True,
+        )
+        raise typer.Exit(2)
+    store = Store.open(settings.db_path)
+    try:
+        with _session(settings, device_code=device_code) as session:
+            llm = LLMClient(
+                settings.llm_base_url,
+                session.identity,
+                timeout_s=settings.llm_timeout_s,
+                chat_template_kwargs=settings.llm_chat_template_kwargs,
+                extra_max_tokens=settings.llm_extra_max_tokens,
+            )
+            try:
+                report = run_resolve_eval(store, llm, labels)
+            finally:
+                llm.close()
+    except LLMUnavailable as exc:
+        raise _fail(Exception(f"{exc}. Start llama-server first."), 2) from exc
+    except GRAPH_ERRORS as exc:
+        raise _fail(exc) from exc
+    finally:
+        store.close()
+    saved = write_resolve_report(report, settings.evals_dir)
+    _print_resolve_eval(report, str(saved))
     if not report.metrics.passed:
         raise typer.Exit(1)
