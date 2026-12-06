@@ -89,7 +89,7 @@ def test_needs_reply_creates_task_with_all_fields(store: Store, model: FakeModel
     assert (stored.triage_status, stored.triage_category) == ("done", "needs_reply")
     info = json.loads(stored.triage_json)
     assert info["triage"]["prompt"] == "triage.v2"
-    assert info["extract"]["prompt"] == "extract.v1"
+    assert info["extract"]["prompt"] == "extract.v2"
     assert info["extract"]["fallback"] is False
 
 

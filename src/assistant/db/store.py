@@ -772,7 +772,12 @@ class Store:
         return None if row is None else TaskRow.from_row(row)
 
     def close_task(self, task_id: int, status: Literal["done", "dismissed"], note: str) -> TaskRow:
-        """Close an open or drafted task by hand. Raises TaskNotFound or TaskStateError."""
+        """Close an open or drafted task by hand. Raises TaskNotFound or TaskStateError.
+
+        A draft of it that is still local only, and covers no other active task, is abandoned,
+        so it never goes to Outlook. A draft already in Outlook stays there (the tool cannot
+        delete); it is no longer updated once none of its tasks is active."""
+        now = utc_now_iso()
         with self.transaction() as conn:
             row = conn.execute("SELECT status FROM tasks WHERE id = ?", (task_id,)).fetchone()
             if row is None:
@@ -781,7 +786,19 @@ class Store:
                 raise TaskStateError(f"task {task_id} is already {row['status']}")
             conn.execute(
                 "UPDATE tasks SET status = ?, resolution_note = ?, updated_at = ? WHERE id = ?",
-                (status, note, utc_now_iso(), task_id),
+                (status, note, now, task_id),
+            )
+            conn.execute(
+                f"""
+                UPDATE drafts SET status = 'abandoned', note = ?, updated_at = ?
+                WHERE status IN ('created', 'stale') AND graph_draft_id IS NULL
+                  AND id IN (SELECT draft_id FROM draft_tasks WHERE task_id = ?)
+                  AND NOT EXISTS (
+                    SELECT 1 FROM draft_tasks dt JOIN tasks t ON t.id = dt.task_id
+                    WHERE dt.draft_id = drafts.id AND t.status IN ({_ACTIVE_SQL})
+                  )
+                """,  # noqa: S608 - fixed SQL only
+                (f"task {status} by hand before the draft reached Outlook", now, task_id),
             )
         task = self.get_task(task_id)
         assert task is not None  # noqa: S101 - just updated

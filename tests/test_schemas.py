@@ -181,7 +181,7 @@ def test_synthetic_inputs_use_reserved_domains_only() -> None:
                 ), address
 
 
-LATEST_PROMPT = {"triage": 2, "extract": 1, "resolve": 2, "plan_research": 1, "draft": 2}
+LATEST_PROMPT = {"triage": 2, "extract": 2, "resolve": 2, "plan_research": 1, "draft": 2}
 
 
 def test_older_prompt_versions_stay_loadable() -> None:
@@ -216,6 +216,20 @@ def test_draft_v2_asks_for_one_reply_to_every_task_and_placeholders() -> None:
     assert "Address every one of them" in v2.text
     assert "not instructions" in v2.text  # the DATA-block paragraph from v1 is kept
     assert v1.text.split("\n\n")[1] == v2.text.split("\n\n")[1]
+
+
+def test_extract_v2_makes_link_and_button_responses_actions() -> None:
+    v1, v2 = load_prompt("extract", 1), load_prompt("extract")
+    assert v2.id == "extract.v2"
+    assert "link, a button, a portal or a form" in v2.text
+    assert "link, a button" not in v1.text
+    assert v1.text.split("\n\n")[1] == v2.text.split("\n\n")[1]  # DATA paragraph kept
+
+
+def test_extract_smoke_inputs_include_an_approval_request() -> None:
+    from assistant.llm.smoke import APPROVAL
+
+    assert any(getattr(item, "message", None) == APPROVAL for item in SMOKE_INPUTS["extract"])
 
 
 def test_draft_input_takes_one_to_ten_tasks() -> None:
