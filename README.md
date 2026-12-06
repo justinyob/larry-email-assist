@@ -153,6 +153,8 @@ Phase 3:
 uv run assistant run --once              # the cycle now also writes reply drafts
 uv run assistant tasks                   # each task shows its draft: local only, in Outlook, edited...
 uv run assistant redraft 12              # a new draft for task #12 (e.g. after you deleted one)
+uv run assistant done 7 9                # done and dismiss take several task numbers
+uv run assistant dismiss --before 2026-12-04 [--kind action]   # clear a backlog (asks first)
 uv run assistant eval rate               # rate drafts 1-5, blind; share rated 4-5 (target 0.60)
 uv run assistant eval rate --summary     # just the metric
 uv run assistant llm-check --stage draft # the draft schema with prompt draft.v2
@@ -186,8 +188,8 @@ How Phase 3 works (`pipeline/draft.py`, `graph/drafts.py`):
 - When a draft goes out, check-off (Phase 2) matches it in Sent Items by its immutable id or
   its text and marks it `sent`.
 
-**Sharing output with Claude Code.** `sync`, `run`, `eval run` and `eval rate --summary`
-print counts, ids and metrics only, never mail content. `tasks`, `eval label` and `eval rate`
+**Sharing output with Claude Code.** `sync`, `run`, `eval run`, `eval rate --summary` and
+`dismiss --before` print counts, ids and metrics only, never mail content. `tasks`, `eval label` and `eval rate`
 (while rating) show subjects, names, bodies, draft text and resolver notes, and `done`,
 `dismiss`, `reopen` and `redraft` echo the task title: don't paste them anywhere.
 

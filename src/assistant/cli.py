@@ -583,33 +583,107 @@ def _draft_state(draft: Draft, task_id: int) -> str:
     return f"#{draft.id} {where}{stale}{asks}"
 
 
-def _close(task_id: int, status: Literal["done", "dismissed"], note: str) -> None:
+def _close(task_ids: list[int], status: Literal["done", "dismissed"], note: str) -> None:
+    """Close each task; report the ones that can't be closed and exit 1 if there were any."""
     settings = _settings()
     store = Store.open(settings.db_path)
+    failed = 0
     try:
-        task = store.close_task(task_id, status, note)
-    except (TaskNotFound, TaskStateError) as exc:
-        message = f"No task #{task_id}." if isinstance(exc, TaskNotFound) else str(exc)
-        typer.secho(message, fg="red", err=True)
-        raise typer.Exit(1) from exc
+        for task_id in task_ids:
+            try:
+                task = store.close_task(task_id, status, note)
+            except (TaskNotFound, TaskStateError) as exc:
+                failed += 1
+                message = f"No task #{task_id}." if isinstance(exc, TaskNotFound) else str(exc)
+                typer.secho(message, fg="red", err=True)
+                continue
+            typer.echo(f"#{task.id} {status}: {task.title}")
     finally:
         store.close()
-    typer.echo(f"#{task.id} {status}: {task.title}")
+    if failed:
+        raise typer.Exit(1)
 
 
 TaskId = Annotated[int, typer.Argument(help="Task number from `assistant tasks`.")]
+TaskIds = Annotated[list[int], typer.Argument(help="Task numbers from `assistant tasks`.")]
+
+
+class TaskKindChoice(StrEnum):
+    reply = "reply"
+    action = "action"
+    both = "both"
 
 
 @app.command()
-def done(task_id: TaskId) -> None:
-    """Mark a task done by hand."""
-    _close(task_id, "done", "closed by hand")
+def done(task_ids: TaskIds) -> None:
+    """Mark one or more tasks done by hand."""
+    _close(task_ids, "done", "closed by hand")
 
 
 @app.command()
-def dismiss(task_id: TaskId) -> None:
-    """Mark a task as not a real task."""
-    _close(task_id, "dismissed", "dismissed by hand")
+def dismiss(
+    task_ids: Annotated[
+        list[int] | None,
+        typer.Argument(help="Task numbers from `assistant tasks`.", show_default=False),
+    ] = None,
+    before: Annotated[
+        datetime | None,
+        typer.Option(
+            "--before",
+            formats=["%Y-%m-%d"],
+            help="Dismiss every open or drafted task from mail received before this date "
+            "(YYYY-MM-DD, local time), e.g. to clear the backfill.",
+        ),
+    ] = None,
+    kind: Annotated[
+        list[TaskKindChoice] | None,
+        typer.Option("--kind", help="With --before: only tasks of this kind (repeatable)."),
+    ] = None,
+    yes: Annotated[bool, typer.Option("--yes", help="With --before: don't ask first.")] = False,
+) -> None:
+    """Mark tasks as not real tasks: by number, or all from before a date (--before).
+
+    Their local drafts are dropped, so they never reach Outlook. `assistant reopen <id>` brings
+    one back.
+    """
+    if task_ids and before is not None:
+        typer.secho("Give task numbers or --before, not both.", fg="red", err=True)
+        raise typer.Exit(2)
+    if before is None:
+        if kind or yes:
+            typer.secho("--kind and --yes go with --before.", fg="red", err=True)
+            raise typer.Exit(2)
+        if not task_ids:
+            typer.secho("Give one or more task numbers, or --before DATE.", fg="red", err=True)
+            raise typer.Exit(2)
+        _close(task_ids, "dismissed", "dismissed by hand")
+        return
+
+    day = before.date().isoformat()
+    cutoff = before.astimezone()  # midnight, local time
+    kinds = [k.value for k in kind] if kind else None
+    of_kind = f" of kind {', '.join(kinds)}" if kinds else ""
+    settings = _settings()
+    store = Store.open(settings.db_path)
+    try:
+        ids = store.active_tasks_received_before(cutoff, kinds)
+        if not ids:
+            typer.echo(f"No open or drafted tasks{of_kind} from mail received before {day}.")
+            return
+        question = (
+            f"Dismiss {len(ids)} open or drafted task(s){of_kind} from mail received before "
+            f"{day}? Their local drafts are dropped."
+        )
+        if not yes and not typer.confirm(question, default=False):
+            typer.echo("Nothing changed.")
+            return
+        closed = store.close_tasks(ids, "dismissed", f"dismissed in bulk: mail before {day}")
+    finally:
+        store.close()
+    typer.echo(
+        f"Dismissed {closed} task(s). `assistant tasks` lists the rest; "
+        "`assistant reopen <id>` brings one back."
+    )
 
 
 @app.command()

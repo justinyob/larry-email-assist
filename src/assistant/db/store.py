@@ -788,21 +788,68 @@ class Store:
                 "UPDATE tasks SET status = ?, resolution_note = ?, updated_at = ? WHERE id = ?",
                 (status, note, now, task_id),
             )
-            conn.execute(
-                f"""
-                UPDATE drafts SET status = 'abandoned', note = ?, updated_at = ?
-                WHERE status IN ('created', 'stale') AND graph_draft_id IS NULL
-                  AND id IN (SELECT draft_id FROM draft_tasks WHERE task_id = ?)
-                  AND NOT EXISTS (
-                    SELECT 1 FROM draft_tasks dt JOIN tasks t ON t.id = dt.task_id
-                    WHERE dt.draft_id = drafts.id AND t.status IN ({_ACTIVE_SQL})
-                  )
-                """,  # noqa: S608 - fixed SQL only
-                (f"task {status} by hand before the draft reached Outlook", now, task_id),
-            )
+            self._drop_local_drafts([task_id], status, now)
         task = self.get_task(task_id)
         assert task is not None  # noqa: S101 - just updated
         return task
+
+    def active_tasks_received_before(
+        self, cutoff: datetime, kinds: Sequence[str] | None = None
+    ) -> list[int]:
+        """Ids of open or drafted tasks whose source message arrived before `cutoff`."""
+        kind_filter = ""
+        params: list[str] = [_iso(cutoff)]
+        if kinds:
+            kind_filter = f"AND t.kind IN ({','.join('?' * len(kinds))})"
+            params.extend(kinds)
+        rows = self.conn.execute(
+            f"""
+            SELECT t.id FROM tasks t JOIN messages m ON m.id = t.source_message_id
+            WHERE t.status IN ({_ACTIVE_SQL}) AND m.received_at < ? {kind_filter}
+            ORDER BY t.id
+            """,  # noqa: S608 - placeholders and fixed SQL only
+            params,
+        ).fetchall()
+        return [int(r["id"]) for r in rows]
+
+    def close_tasks(
+        self, task_ids: Sequence[int], status: Literal["done", "dismissed"], note: str
+    ) -> int:
+        """Close many tasks in one transaction, like close_task. Ids that are unknown or no
+        longer active are skipped. Returns how many were closed."""
+        if not task_ids:
+            return 0
+        now = utc_now_iso()
+        closed = 0
+        with self.transaction() as conn:
+            for start in range(0, len(task_ids), 500):
+                chunk = list(task_ids[start : start + 500])
+                closed += conn.execute(
+                    f"""
+                    UPDATE tasks SET status = ?, resolution_note = ?, updated_at = ?
+                    WHERE id IN ({",".join("?" * len(chunk))}) AND status IN ({_ACTIVE_SQL})
+                    """,  # noqa: S608 - placeholders and fixed SQL only
+                    (status, note, now, *chunk),
+                ).rowcount
+                self._drop_local_drafts(chunk, status, now)
+        return closed
+
+    def _drop_local_drafts(self, task_ids: Sequence[int], status: str, now: str) -> None:
+        """Abandon live, local-only drafts of these tasks that cover no active task any more.
+        Call inside a transaction, after the tasks were closed."""
+        self.conn.execute(
+            f"""
+            UPDATE drafts SET status = 'abandoned', note = ?, updated_at = ?
+            WHERE status IN ('created', 'stale') AND graph_draft_id IS NULL
+              AND id IN (SELECT draft_id FROM draft_tasks
+                         WHERE task_id IN ({",".join("?" * len(task_ids))}))
+              AND NOT EXISTS (
+                SELECT 1 FROM draft_tasks dt JOIN tasks t ON t.id = dt.task_id
+                WHERE dt.draft_id = drafts.id AND t.status IN ({_ACTIVE_SQL})
+              )
+            """,  # noqa: S608 - placeholders and fixed SQL only
+            (f"task {status} by hand before the draft reached Outlook", now, *task_ids),
+        )
 
     def reopen_task(self, task_id: int) -> tuple[TaskRow, ResolutionRow | None]:
         """Reopen a done or dismissed task. Returns the task and, if a sent reply had closed it
