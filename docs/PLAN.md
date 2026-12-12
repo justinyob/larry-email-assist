@@ -418,26 +418,46 @@ Phase 4 grounds drafts in what your tenant already knows, using Graph search und
 - [ ] Each draft's sources are stored with working links.
 - [ ] Drafts with research score higher on the eval set than drafts without, on the same threads. *Measured with `assistant eval research --generate N` (each researched conversation drafted twice, with and without hits, nothing stored as a draft), then `assistant eval research` (blind A/B, 1-5 each), then `--summary`: passes when the mean with research is higher over at least 10 rated pairs.*
 
-## Phase 5: review UI, To Do sync and running as a service
+## Phase 5: review UI with built-in evaluation, To Do sync and running as a service
 
-Phase 5 makes the tool something you live in: a local page for review, tasks mirrored to Microsoft To Do, and the loop running unattended. To Do sync needs `Tasks.ReadWrite`.
+Phase 5 makes the tool something you live in: a local page for review that also measures how well the tool is doing as you use it, tasks mirrored to Microsoft To Do, and the loop running unattended. To Do sync needs `Tasks.ReadWrite` (already granted to the app, 2026-12-12).
 
-**Build: local UI (`web/app.py`)**
+**Changed 2026-12-12:** evaluation is part of the review page, not a separate chore. Normal use (sending, dismissing, reopening) records quality signals, one-click ratings replace most of `eval rate`, and the Phase 4 research comparison is rated on the page. Built in three parts, each its own branch and pull request: **5a** review page and evaluation, **5b** To Do sync, **5c** service.
 
-1. Serve on `127.0.0.1` only.
-2. Open tasks page: grouped by day, with requester, subject, age, stale flag and status.
-3. Task page: thread, draft text, open questions, sources with links, and an Open in Outlook link.
-4. Actions: done, dismiss, reopen, regenerate draft.
-5. Health page: last sync time, llama-server status, queue depth, and errors from the last 24 hours.
+**5a. Build: local review page (`web/app.py`)**
 
-**Build: To Do sync (`graph/todo.py`)**
+1. Serve on `127.0.0.1` only. Server-rendered pages (FastAPI, Jinja2, uvicorn; versions checked against current docs before adding), no JavaScript build step.
+2. Open tasks page: grouped by day, with requester, subject, age, stale flag, status and draft state (including "waiting on your edited draft").
+3. Task page: thread, draft text, open questions, sources with links, and an Open in Outlook link. A warning when a draft to an external recipient used research hits.
+4. Actions: done, dismiss, reopen, redraft.
+5. Health page: last sync time, llama-server status, queue depths, research and draft counts, and errors from the last 24 hours.
+6. A counts-only JSON endpoint (`/api/summary`) with the same numbers as the health and Eval pages, so Claude Code can check the tool without seeing mail.
+
+**5a. Build: evaluation in the page**
+
+1. Signals from normal use, no extra clicks:
+   - **Sent drafts:** when check-off matches a sent reply to a draft, store how much of the draft's text survived (the overlap Phase 2 already computes) on the draft (schema v6). Buckets: sent as is (0.9 or more), lightly edited (0.5 to 0.9), rewritten (below 0.5).
+   - **Dismissals:** a dismissed task is a false positive for triage or extraction. Bulk dismissals (`dismiss --before`) are clean-up and are not counted.
+   - **Reopens:** a task reopened after check-off closed it is a resolver error (already logged by Phase 2).
+   - **Sources:** a click on a research source link from the task page is recorded as useful.
+2. One-click rating on the task page: a 1-5 row under the draft, blind (no model or prompt shown). Stored in `data/evalset/draft_ratings.jsonl` like `eval rate`, so both count toward the same metric.
+3. Research comparison on the page: now and then a task page with research hits asks "Which reply is better?" with drafts A and B (with and without research, random order, generated as in `eval research --generate`). Stored in `research_ratings.jsonl`, so `eval research --summary` and the page agree.
+4. Eval page: every target in the eval table with its current value, number of cases and pass or fail; draft quality from ratings and from the sent-draft buckets; research with versus without; and the same by week and by model and prompt version, so a change shows up as better or worse.
+
+**5a. Rules**
+
+- Every action is a POST with a per-session form token, and the server checks `Host` and `Origin`. A page in another browser tab must not be able to act on 127.0.0.1, and DNS rebinding must fail.
+- The page shows mail, so only you open it. Claude Code uses `/api/summary` and the `--summary` commands, which carry counts, ids and metrics only.
+- The web app and the runner share SQLite (WAL, one writer at a time, busy timeout); every web write goes through `Store` methods in a transaction.
+
+**5b. Build: To Do sync (`graph/todo.py`)**
 
 1. Create a dedicated list such as `Assistant`.
 2. Mirror each open task as a To Do task with a link back to the source message.
 3. Complete the To Do task when the local task closes.
 4. Read completions made in To Do back into the local task on each poll.
 
-**Build: service**
+**5c. Build: service**
 
 1. Start `llama-server` first, then the runner, then the web app.
 2. Use Task Scheduler on Windows or a systemd user unit on Linux.
@@ -446,10 +466,15 @@ Phase 5 makes the tool something you live in: a local page for review, tasks mir
 
 **Done when**
 
-- [ ] The machine reboots and the full loop resumes without manual steps.
-- [ ] A task completed on your phone in To Do closes locally within one poll cycle.
-- [ ] The health page shows a clear error when llama-server is down, and the queue drains after it returns.
+- [ ] Rating a draft from its task page takes one click and counts toward the same metric as `eval rate`.
+- [ ] Every sent draft records how much of its text survived, and the Eval page shows the distribution.
+- [ ] Research pairs can be rated on the page, and the Phase 4 comparison is shown there.
+- [ ] The Eval page shows every target with its value, sample size and pass or fail.
+- [ ] A request from another origin, or with a missing or wrong form token, is refused, even on 127.0.0.1.
 - [ ] Nothing listens on a non-loopback address.
+- [ ] A task completed on your phone in To Do closes locally within one poll cycle.
+- [ ] The machine reboots and the full loop resumes without manual steps.
+- [ ] The health page shows a clear error when llama-server is down, and the queue drains after it returns.
 
 ## Eval harness and model selection
 
@@ -461,7 +486,7 @@ The model is chosen by a labelled set of your own mail, and the same set is the 
 2. Label 60 to 100 real messages: category and expected task titles.
 3. Label 20 threads with a sent reply: resolved yes, partial or no.
 4. Store everything in `data/evalset/`, outside git and outside Claude Code's reach.
-5. Add every later dismissal and reopen as a new labelled case.
+5. Add every later dismissal and reopen as a new labelled case. **Changed 2026-12-12:** recorded automatically by the review page (Phase 5a), together with how much of each sent draft survived.
 
 **Metrics and starting targets**
 
@@ -504,7 +529,7 @@ Inbound mail is attacker-controlled text, so safety rests on what the code is ab
 - All external content is delimited and labelled as data in the user turn.
 - Model output is validated against a schema, and anything else is discarded.
 - The worst case is a misleading draft or a draft that quotes searched content. You review every draft before sending.
-- The UI warns when a draft to an external recipient used research hits.
+- The review page warns when a draft to an external recipient used research hits.
 
 **Least privilege**
 
