@@ -30,6 +30,13 @@ filter-query-parameter), for finding a draft again after a crash:
   the "$orderby properties must be in $filter" rule does not apply), and conversation,
   category and age are checked here. Paging stops at the first page that reaches past `since`,
   with a page cap in case the order is not applied.
+
+Found on the work machine on 2026-12-12: a GET by immutable id still finds a deleted draft,
+with `isDraft` true. Deleting it in Outlook moves it to Deleted Items; deleting it from there
+(or a Graph DELETE) moves it to Recoverable Items (`recoverableitemsdeletions`). So
+`parentFolderId` is read with every check and compared with the id of the well-known folder
+`drafts`, read the same way (`GET /me/mailFolders/drafts`): an unsent draft anywhere else
+counts as deleted. A sent draft (`isDraft` false) is judged by Phase 2, wherever it is.
 """
 
 from __future__ import annotations
@@ -118,6 +125,7 @@ class GraphDrafts:
 
     def __init__(self, graph: GraphClient) -> None:
         self._graph = graph
+        self._drafts_id: str | None = None  # Drafts folder id, read once
 
     def create_reply_all(self, message_id: str, category: str) -> OutlookDraft:
         """createReplyAll on `message_id`, tagged with `category`. Not idempotent: the caller
@@ -132,18 +140,38 @@ class GraphDrafts:
             raise TypeError("createReplyAll returned no message id")
         return OutlookDraft(id=data["id"], body_html=_body_html(data), change_key=_change_key(data))
 
+    def _drafts_folder_id(self) -> str:
+        if self._drafts_id is None:
+            data = self._graph.get_json(
+                "/me/mailFolders/drafts", params={"$select": "id"}, headers=IMMUTABLE_IDS
+            )
+            self._drafts_id = str(data["id"])
+        return self._drafts_id
+
+    def _deleted(self, data: dict[str, Any]) -> bool:
+        """An unsent draft that is no longer in Drafts: deleted (or moved away) by you."""
+        folder = data.get("parentFolderId")
+        return (
+            bool(data.get("isDraft"))
+            and isinstance(folder, str)
+            and folder != self._drafts_folder_id()
+        )
+
     def get_draft(self, draft_id: str) -> DraftState | None:
-        """Whether the draft is still a draft and its version, or None if it is gone (404)."""
+        """Whether the draft is still a draft and its version, or None if it is gone: not
+        found (404), or an unsent draft outside Drafts (deleted in Outlook or by Graph)."""
         try:
             data = self._graph.get_json(
                 f"/me/messages/{draft_id}",
-                params={"$select": "id,isDraft,changeKey"},
+                params={"$select": "id,isDraft,changeKey,parentFolderId"},
                 headers=IMMUTABLE_IDS,
             )
         except GraphError as exc:
             if exc.status == 404:
                 return None
             raise
+        if self._deleted(data):
+            return None
         return DraftState(is_draft=bool(data.get("isDraft")), change_key=_change_key(data))
 
     def read_draft(self, draft_id: str) -> OutlookDraft | None:
@@ -151,14 +179,14 @@ class GraphDrafts:
         try:
             data = self._graph.get_json(
                 f"/me/messages/{draft_id}",
-                params={"$select": "id,body,changeKey,isDraft"},
+                params={"$select": "id,body,changeKey,isDraft,parentFolderId"},
                 headers=HTML_BODY,
             )
         except GraphError as exc:
             if exc.status == 404:
                 return None
             raise
-        if not data.get("isDraft"):
+        if not data.get("isDraft") or self._deleted(data):
             return None
         return OutlookDraft(id=draft_id, body_html=_body_html(data), change_key=_change_key(data))
 

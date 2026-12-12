@@ -23,6 +23,8 @@ from tests.conftest import FIXTURES, load_fixture
 
 INBOX_ID = "AAMkSyntheticInbox0="
 SENT_ID = "AAMkSyntheticSent00="
+DRAFTS_ID = "AAMkSyntheticDrafts="
+TRASH_ID = "AAMkSyntheticTrash0="
 FOLDER_IDS = {"inbox": INBOX_ID, "sentitems": SENT_ID}
 ME = {
     "displayName": "Jordan Sample",
@@ -60,7 +62,8 @@ class FakeDraft:
     change_key: str
     created: datetime = field(default_factory=lambda: datetime.now(UTC).replace(microsecond=0))
     is_draft: bool = True
-    deleted: bool = False
+    deleted: bool = False  # gone for good (404)
+    trashed: bool = False  # deleted in Outlook: moved to Deleted Items, still found by id
     versions: int = 1
 
     def touch(self) -> None:
@@ -75,6 +78,9 @@ class FakeDraft:
             "createdDateTime": self.created.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "isDraft": self.is_draft,
             "changeKey": self.change_key,
+            "parentFolderId": TRASH_ID
+            if self.trashed
+            else (DRAFTS_ID if self.is_draft else SENT_ID),
             "body": {"contentType": "html", "content": self.body_html},
         }
 
@@ -144,6 +150,8 @@ class FakeGraph:
             return self._get_draft(m.group(1))
         if path == "/v1.0/me":
             return httpx.Response(200, json=ME)
+        if path == "/v1.0/me/mailFolders/drafts":
+            return httpx.Response(200, json={"id": DRAFTS_ID})
         if m := re.fullmatch(r"/v1\.0/me/mailFolders/(inbox|sentitems)", path):
             return httpx.Response(200, json={"id": FOLDER_IDS[m.group(1)]})
         if "/messages/delta" in path:
@@ -257,7 +265,7 @@ class FakeGraph:
     def _list_drafts(self, params: httpx.QueryParams) -> httpx.Response:
         assert "$filter" not in params, "filters on conversationId/categories are undocumented"
         live = sorted(
-            (d for d in self.drafts.values() if not d.deleted and d.is_draft),
+            (d for d in self.drafts.values() if not d.deleted and not d.trashed and d.is_draft),
             key=lambda d: d.created,
             reverse=True,
         )

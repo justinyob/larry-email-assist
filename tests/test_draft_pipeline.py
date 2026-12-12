@@ -504,6 +504,24 @@ def test_edit_during_generation_is_not_overwritten(
     assert len(env.graph.patches()) == 1
 
 
+def test_draft_deleted_in_outlook_counts_as_deleted(env: Env) -> None:
+    """Deleting in Outlook moves the draft out of Drafts; it must not read as edited."""
+    _, (t,) = request(env, (FIGURES, "reply"))
+    env.run()
+    draft = only_draft(env)
+    fake = env.graph.drafts[draft.graph_draft_id]  # type: ignore[index]
+    fake.trashed = True
+    fake.touch()  # moving it changes the changeKey too
+    follow_up(env)
+
+    result = env.run()
+
+    assert (result.abandoned, result.edited, result.refreshed) == (1, 0, 0)
+    assert env.store.get_draft_status(draft.id) == "abandoned"
+    assert task_status(env, t.id) == "open"
+    assert len(env.graph.patches()) == 1  # the trashed draft is never written to
+
+
 def test_draft_you_deleted_is_abandoned_and_redraft_makes_a_new_one(env: Env) -> None:
     _, (t,) = request(env, (FIGURES, "reply"))
     env.run()
