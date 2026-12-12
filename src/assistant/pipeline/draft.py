@@ -212,21 +212,38 @@ class DraftProcessor:
             ]
         return self._styles
 
-    def _hits(self, tasks: list[TaskRow]) -> tuple[list[ResearchHitInput], dict[int, list[int]]]:
+    def _hits(
+        self, tasks: list[TaskRow], research: bool | None = None
+    ) -> tuple[list[ResearchHitInput], dict[int, list[int]]]:
         """The numbered hits for these tasks, and each number's stored hit ids."""
-        if not self._research:
+        if not (self._research if research is None else research):
             return [], {}
         return number_hits(self._store.research_hits([t.id for t in tasks[:MAX_TASKS]]))
 
     def _waiting_for_research(self, conversation_id: str) -> bool:
         return self._research and self._store.research_pending(conversation_id)
 
+    def generate(
+        self, conversation_id: str, tasks: list[TaskRow], *, research: bool, ref_id: str
+    ) -> tuple[LLMResult[DraftOutput], list[str], int]:
+        """Draft without storing anything, with or without the stored research hits (for
+        `eval research`). Returns the result, the open questions and how many hits it got.
+        Raises LLMUnavailable or LLMCallFailed."""
+        out, questions, _ = self._generate(conversation_id, tasks, ref_id, research=research)
+        hits, _ = self._hits(tasks, research)
+        return out, questions, len(hits)
+
     def _generate(
-        self, conversation_id: str, tasks: list[TaskRow], ref_id: str
+        self,
+        conversation_id: str,
+        tasks: list[TaskRow],
+        ref_id: str,
+        *,
+        research: bool | None = None,
     ) -> tuple[LLMResult[DraftOutput], list[str], list[int]]:
         """Run the draft stage. Returns the result, the open questions and the ids of the
         research hits it cited. Raises LLMUnavailable or LLMCallFailed."""
-        hits, by_number = self._hits(tasks)
+        hits, by_number = self._hits(tasks, research)
         payload = DraftInput(
             tasks=[task_input(t) for t in tasks[:MAX_TASKS]],
             thread=[

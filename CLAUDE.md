@@ -22,11 +22,13 @@ model: anything it reads or prints leaves the machine. The project's promise is 
 content reaches a cloud model, so on that machine:
 
 - Never run commands that print mail content: `assistant tasks`, `eval label`, `eval rate`
-  (except `eval rate --summary`), and `done`, `dismiss`, `reopen`, `redraft` (they echo task
-  titles, and closing tasks is the user's decision). .claude/settings.json denies them. Ask the
-  user to run them and report what they see.
-- Safe to run: `--help`, `whoami`, `llm-check`, `eval run`, `eval rate --summary`, `uv run
-  pytest`, `uv run ruff check`. Their output is counts, ids, metrics and error types only.
+  (except `eval rate --summary`), `eval research` (except `--generate` and `--summary`), and
+  `done`, `dismiss`, `reopen`, `redraft` (they echo task titles, and closing tasks is the
+  user's decision). .claude/settings.json denies them. Ask the user to run them and report
+  what they see.
+- Safe to run: `--help`, `whoami`, `llm-check`, `eval run`, `eval rate --summary`,
+  `eval research --generate` and `--summary`, `uv run pytest`, `uv run ruff check`. Their
+  output is counts, ids, metrics and error types only.
 - Ask before `sync` or `run`: they change the mailbox state the tool tracks, and with
   ASSISTANT_DRAFTS_TO_OUTLOOK=true `run` writes drafts into the user's Outlook.
 - Diagnostic queries on data/assistant.db: only read-only (`file:data/assistant.db?mode=ro`)

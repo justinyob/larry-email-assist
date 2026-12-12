@@ -1899,6 +1899,22 @@ class Store:
         ).fetchall()
         return [ResearchHitRow.from_row(r) for r in rows]
 
+    def research_eval_conversations(self) -> dict[str, list[int]]:
+        """Conversations with reply tasks that have research hits, whatever the tasks' status
+        now: conversation id -> those task ids. For `eval research`."""
+        rows = self.conn.execute(
+            f"""
+            SELECT t.conversation_id, t.id FROM tasks t
+            WHERE t.kind IN ({_REPLY_KINDS_SQL})
+              AND EXISTS (SELECT 1 FROM research_hits h WHERE h.task_id = t.id)
+            ORDER BY t.conversation_id, t.id
+            """  # noqa: S608 - fixed SQL only
+        ).fetchall()
+        found: dict[str, list[int]] = {}
+        for row in rows:
+            found.setdefault(row["conversation_id"], []).append(row["id"])
+        return found
+
     def mark_hits_used(self, hit_ids: Sequence[int]) -> int:
         if not hit_ids:
             return 0

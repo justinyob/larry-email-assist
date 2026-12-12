@@ -557,6 +557,20 @@ and run `uv run assistant whoami` once: it asks you to sign in again for the new
 If a source is not consented, its searches fail with `HTTP 403`: the `run` line shows
 `1 search(es) refused (chat: HTTP 403)` and the other sources still work.
 
+### 11d. Does research help? (Phase 4 eval)
+
+After research has run on some real tasks:
+
+```powershell
+uv run assistant eval research --generate 20   # each researched conversation drafted twice
+uv run assistant eval research                 # rate A and B 1-5, blind
+uv run assistant eval research --summary       # with vs without research
+```
+
+`--generate` and `--summary` print counts only and are safe to paste back. The rating step
+shows mail and draft text, so only you run it. The summary passes when drafts with research
+score higher on average over at least 10 rated pairs.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |

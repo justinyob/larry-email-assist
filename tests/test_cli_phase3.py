@@ -349,3 +349,79 @@ def test_run_researches_then_drafts_in_one_cycle(
     assert len(call.payload["research_hits"]) == 2
     # Counts only: no hit text in the output.
     assert "40k" not in result.output
+
+
+# -- Phase 4: eval research ------------------------------------------------------------------
+
+
+def researched(store: Store) -> TaskRow:
+    from assistant.db.store import NewResearchHit
+
+    task = with_task(store)
+    hit = NewResearchHit("chat", "c1", "", "Q3 north was 1.2M", "Sam", "2026-12-01", "u", "q3")
+    store.commit_research(task.id, "done", [hit])
+    return task
+
+
+def test_eval_research_generates_pairs_with_and_without_hits(
+    signed_in: None, db: Store, fakes: tuple[FakeGraph, FakeModel], tmp_path: Path
+) -> None:
+    _, model = fakes
+    task = researched(db)
+    result = runner.invoke(cli.app, ["eval", "research", "--generate", "5"])
+    assert result.exit_code == 0, result.output
+    assert "1 conversation(s) with research to draft twice." in result.output
+    assert "Saved 1 pair(s)" in result.output
+    assert "1.2M" not in result.output  # counts only
+    with_call, without_call = model.stage_calls("draft")
+    assert len(with_call.payload["research_hits"]) == 1
+    assert without_call.payload["research_hits"] == []
+    assert with_call.payload["tasks"] == without_call.payload["tasks"]
+    from assistant.evals.research import load_pairs, pairs_path
+
+    (pair,) = load_pairs(pairs_path(tmp_path / "data" / "evalset"))
+    assert (pair.task_ids, pair.hits) == ([task.id], 1)
+    assert db.get_draft_status(1) is None  # nothing stored as a draft
+
+    again = runner.invoke(cli.app, ["eval", "research", "--generate", "5"])
+    assert "0 conversation(s) with research to draft twice." in again.output
+
+
+def test_eval_research_rating_is_blind_and_summary_waits_for_ten(
+    signed_in: None,
+    db: Store,
+    fakes: tuple[FakeGraph, FakeModel],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from assistant.evals.research import load_pair_ratings, pair_ratings_path
+
+    researched(db)
+    runner.invoke(cli.app, ["eval", "research", "--generate", "5"])
+    monkeypatch.setattr(cli.random, "random", lambda: 0.9)  # "without" shown first, as A
+    result = runner.invoke(cli.app, ["eval", "research"], input="2\n5\n")
+    assert "DRAFT A" in result.output and "DRAFT B" in result.output
+    assert "research" not in result.output.split("DRAFT A")[1].split("Draft B:")[0].lower()
+    (rating,) = load_pair_ratings(pair_ratings_path(tmp_path / "data" / "evalset")).values()
+    assert (rating.score_with, rating.score_without, rating.with_shown_first) == (5, 2, False)
+
+    summary = runner.invoke(cli.app, ["eval", "research", "--summary"])
+    assert summary.exit_code == 1
+    assert "mean score   with research 5.00   without 2.00" in summary.output
+    assert "research better 1, same 0, worse 0" in summary.output
+    assert "not enough yet: rate at least 10 pairs" in summary.output
+
+
+def test_research_comparison_passes_only_when_research_scores_higher() -> None:
+    from assistant.evals.research import PairRating, compare
+
+    def ratings(w: int, wo: int, n: int = 10) -> list[PairRating]:
+        return [
+            PairRating(pair_id=str(i), score_with=w, score_without=wo, with_shown_first=True)
+            for i in range(n)
+        ]
+
+    assert compare(ratings(4, 3)).passed
+    assert not compare(ratings(3, 3)).passed
+    assert not compare(ratings(5, 1, n=9)).passed  # too few
+    assert compare([]).pairs == 0

@@ -416,7 +416,7 @@ Phase 4 grounds drafts in what your tenant already knows, using Graph search und
 - [ ] A fixture question answerable from a fixture chat produces a draft that uses it and lists the source.
 - [ ] Tasks that need no lookup make no search calls.
 - [ ] Each draft's sources are stored with working links.
-- [ ] Drafts with research score higher on the eval set than drafts without, on the same threads.
+- [ ] Drafts with research score higher on the eval set than drafts without, on the same threads. *Measured with `assistant eval research --generate N` (each researched conversation drafted twice, with and without hits, nothing stored as a draft), then `assistant eval research` (blind A/B, 1-5 each), then `--summary`: passes when the mean with research is higher over at least 10 rated pairs.*
 
 ## Phase 5: review UI, To Do sync and running as a service
 
