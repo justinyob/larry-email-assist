@@ -119,7 +119,8 @@ class Settings(BaseSettings):
     # Recent sent replies shown to the model as style examples (the draft schema allows 5).
     style_examples: int = Field(default=4, ge=0, le=5)
     # Research before drafting (Phase 4): comma-separated sources to search, any of message
-    # (your mail; covered by Mail.Read), chat (Teams chats; adds Chat.Read) and file (OneDrive
+    # (your mail; covered by Mail.Read), chat (Teams chats; adds Chat.Read and
+    # ChannelMessage.Read.All) and file (OneDrive
     # and SharePoint; adds Files.Read.All). Empty: research is off. Each added source makes the
     # next sign-in ask for consent to its permission, which may need your admin.
     research_sources: Annotated[list[ResearchSource], NoDecode] = Field(default_factory=list)

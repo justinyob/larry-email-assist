@@ -10,7 +10,9 @@ One `POST /search/query` per entity type, checked against Microsoft Learn on 202
 - For `message`, `from` must be 0 on the first page and `size` is at most 25. Results come
   newest first. `fields` narrows the returned properties; unknown fields are ignored silently,
   so `conversationId` and `webLink` are asked for and treated as optional.
-- Permissions (delegated): message needs Mail.Read, chatMessage Chat.Read, driveItem
+- Permissions (delegated): message needs Mail.Read, chatMessage Chat.Read and
+  ChannelMessage.Read.All (Graph's 403 asks for both; the docs list them as alternatives),
+  driveItem
   Files.Read.All (or Sites.Read.All).
 - `summary` marks matched words with `<c0>...</c0>` and elisions with `<ddd/>`; both are
   stripped here.

@@ -360,5 +360,10 @@ def test_research_sources_setting(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_scopes_follow_the_research_sources() -> None:
     base = scopes_for()
     assert scopes_for(["message"]) == base  # mail search is covered by Mail.Read
-    assert scopes_for(["chat", "file"]) == (*base, "Chat.Read", "Files.Read.All")
+    assert scopes_for(["chat", "file"]) == (
+        *base,
+        "Chat.Read",
+        "ChannelMessage.Read.All",
+        "Files.Read.All",
+    )
     assert not any("send" in s.lower() for s in scopes_for(["message", "chat", "file"]))
