@@ -26,15 +26,33 @@ build and confirm the flags in step 5 still exist.
 Register a **single-tenant public client** app:
 
 - Platform: *Mobile and desktop applications*, redirect URI `http://localhost`.
-- Delegated API permissions for Phase 0: `User.Read` and `offline_access`. Phase 1 adds
-  `Mail.Read`, Phase 3 adds `Mail.ReadWrite` (reply drafts). Never add `Mail.Send`.
+- API permissions: *Microsoft Graph*, **Delegated permissions** (not *Application
+  permissions*): `User.Read`, `Mail.Read`, `Mail.ReadWrite`, `offline_access`, `openid` and
+  `profile`. Phase 0 needs only `User.Read`, `offline_access`, `openid` and `profile`; Phase 1
+  adds `Mail.Read`, Phase 3 adds `Mail.ReadWrite` (reply drafts). Never add `Mail.Send`.
+  - `openid`, `profile` and `offline_access` are added to every sign-in by MSAL, so they must be
+    on the list even though the code never names them.
+  - Delegated means the tool acts as the signed-in user, in that user's mailbox only. An
+    *Application* `Mail.ReadWrite` would cover every mailbox in the tenant, and the tool can't
+    use it (it has no client secret), so sign-in fails with "admin approval required".
 - Optional, for `--device-code` sign-in: Authentication, then *Allow public client flows*, set to
   Yes. Some tenants block device-code sign-in with Conditional Access. Browser sign-in is the
   default.
 - Note the **Directory (tenant) ID** and **Application (client) ID**.
 
-Ask IT whether user consent is allowed or admin consent is required (see the questions in
-PLAN.md).
+Then **Grant admin consent for <organization>** on the same page, and check two things:
+
+- Every row says **Type: Delegated** and **Status: Granted**.
+- *Enterprise applications*, the same app, *Permissions*, *Admin consent* tab: no entries of
+  type *Application*. If there are any, revoke them there.
+
+Granting admin consent covers every user, so nobody gets a consent screen. Add a permission
+later (a new phase) and consent must be granted again for the new row.
+
+Never approve the tool's sign-in with an admin account. If the browser page offers *"Have an
+admin account? Sign in with that account"*, don't use it there: that signs the tool in as the
+admin, which then syncs and drafts in the admin's mailbox. Grant consent in the admin center
+instead, then sign in as the mailbox owner. `uv run assistant whoami` shows who is signed in.
 
 ## 3. Get the code
 
@@ -353,7 +371,7 @@ Per-pair results go to `data/evals/resolve-*.json`.
 
 ## 10. Phase 3: reply drafts
 
-Phase 3 adds `Mail.ReadWrite`, which is already on the app registration. It lets the tool
+Phase 3 adds `Mail.ReadWrite` (Delegated, with admin consent: see step 2). It lets the tool
 create reply drafts and update the drafts it created. It cannot send. Drafts stay local until
 you turn Outlook on in step 10d.
 
@@ -366,7 +384,8 @@ uv sync
 uv run assistant whoami
 ```
 
-`whoami` opens the browser once more to consent to `Mail.ReadWrite`, then prints your name. The
+`whoami` opens the browser once more, because the saved sign-in lacks the new permission, then
+prints your name. With admin consent granted (step 2) there is no consent screen. The
 database upgrades itself (schema version 3 to 4: the `drafts` table gains columns and a
 `draft_tasks` table is added) the first time any command opens it. Nothing is lost.
 
@@ -503,7 +522,9 @@ PLAN.md are ticked from those results and from `eval rate --summary`.
 | `llama-server ... is not ready (/health)` | Server not started, still loading, or not on port 8080. |
 | `Encrypted token cache is unavailable` | Linux without PyGObject or keyring: see step 3. |
 | `Missing setting(s): ASSISTANT_TENANT_ID` | `.env` not filled in, or the command was run from another directory. |
-| `AADSTS65001` (consent required) | Admin consent is needed for the scopes. Ask IT. |
+| `AADSTS65001` (consent required) | Admin consent is missing for one of the requested permissions. Grant it as in step 2. |
+| "Need admin approval" / "Admin approval required" (`AADSTS90094`) although the admin center shows consent granted | Check step 2: a permission of type *Application* instead of *Delegated* (usually `Mail.ReadWrite`), or `openid` / `profile` missing from the list. Remove the Application rows, add the Delegated ones, grant admin consent again. Don't use the page's admin sign-in link. |
+| `whoami` prints someone other than the mailbox owner | The tool is signed in as another account, e.g. an admin who approved consent in its browser window. Stop `assistant run`, delete `data\token_cache.bin`, run `whoami` and sign in as the owner. |
 | `AADSTS7000218` with `--device-code` | *Allow public client flows* is off. Turn it on, or use browser sign-in. |
 | `Configuration error: llm_base_url must be a loopback ...` | `ASSISTANT_LLM_BASE_URL` points at a non-loopback host. Use `127.0.0.1`. |
 | `Refused <METHOD> <path>: ...` | The Graph allow-list blocked a request. That's intended. Nothing was sent. |

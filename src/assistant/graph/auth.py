@@ -4,8 +4,9 @@
   sign-in as a fallback, which needs "Allow public client flows" on the app registration and may be
   blocked by Conditional Access.
 - Scopes are requested per phase. MSAL adds `offline_access`, `openid` and `profile` itself and
-  raises ValueError if they are passed, so they never appear here even though `offline_access`
-  stays consented on the app registration.
+  raises ValueError if they are passed, so they never appear here. All three must still be on
+  the app registration as Delegated permissions with consent, or every sign-in stops at "admin
+  approval required" (docs/DEPLOY.md, step 2).
 - The cache is encrypted by msal-extensions: DPAPI on Windows, Keychain on macOS, libsecret on
   Linux (needs PyGObject and a running secret service such as gnome-keyring). A plaintext cache
   is refused unless explicitly allowed.
