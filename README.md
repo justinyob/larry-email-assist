@@ -41,8 +41,13 @@ cp .env.example .env             # then fill in tenant id, client id, your name 
 ### Entra app registration
 
 Single-tenant public client, redirect URI `http://localhost` (Mobile and desktop platform).
-Delegated scopes so far: `User.Read`, `Mail.Read`, `Mail.ReadWrite` and `offline_access`. Do not
-pass `offline_access` in code, because MSAL adds it and raises an error on reserved scopes. If you want `--device-code`
+Microsoft Graph API permissions, all of type **Delegated**, with admin consent granted:
+`User.Read`, `Mail.Read`, `Mail.ReadWrite`, `offline_access`, `openid` and `profile`. Never
+`Mail.Send`, and never *Application* permissions: an Application `Mail.ReadWrite` reaches every
+mailbox in the tenant, and this public client can't use it anyway, so sign-in then stops at
+"admin approval required". The code asks only for the first three. MSAL adds `openid`,
+`profile` and `offline_access` to every sign-in itself (and raises an error if code passes
+them), so they must be on the registration and consented too. If you want `--device-code`
 sign-in, also turn on **Allow public client flows**. Some tenants block device-code sign-in
 with Conditional Access.
 
