@@ -32,6 +32,8 @@ work machine (docs/DEPLOY.md, step 10).
   `Host` (DNS rebinding). Every action is a POST that needs a same-origin `Origin` header and a
   form token tied to the session cookie; GET changes nothing. Pages run no script, escape all
   mail text, follow only https links from mail and search, and can't be framed or cached.
+- `assistant pause` (Phase 5c) refuses every Microsoft 365 write in the Graph client, before a
+  token is fetched, until `assistant resume`.
 - Phase 5b's To Do sync is off until `ASSISTANT_TODO_SYNC=true`, which adds `Tasks.ReadWrite`
   to the next sign-in. It creates tasks only in the list you made (by name, default
   `Assistant`) and updates only tasks it created there; it never creates lists or deletes
@@ -268,6 +270,35 @@ consent to `Tasks.ReadWrite`, then `assistant run` as usual:
 - The run line adds `To Do: N new, N updated, N completed there`, plus any errors. A task whose
   To Do write was refused shows why on its task page; `run --retry-errors` tries again. Health
   and `/api/summary` count tasks by To Do state.
+
+Phase 5c, running unattended (Windows):
+
+```sh
+uv run assistant service install         # scheduled task "Email assistant": at your logon, as you
+uv run assistant service start           # start it now (or log off and on)
+uv run assistant service stop            # stop everything it started, e.g. before `git pull`
+uv run assistant service uninstall       # remove the task
+uv run assistant service install --print # show the task definition, install nothing
+uv run assistant pause                   # stop all Outlook and To Do writes at once
+uv run assistant resume                  # held writes go out on the next cycle
+```
+
+- Set `ASSISTANT_LLAMA_SERVER_COMMAND` in `.env` to your llama-server command line (see
+  `.env.example`) for the service to start it. Left empty, or if llama-server is already
+  running, the service leaves it alone.
+- The service starts llama-server, waits for it, then `assistant -v run` and `assistant web`,
+  and restarts any that stops (2 s, then longer after each quick crash, up to 15 min). Ending
+  the task ends all of them.
+- It runs at your logon, as you, with no window and no time limit. It can't run before you log
+  on without storing your Windows password: the token cache is tied to your sign-in.
+- Logs: `data/logs/service.log`, `llama-server.log`, `runner.log` (the run lines) and
+  `web.log`, rotated at 5 MB, five kept. INFO lines carry ids, counts and error types, never
+  mail text.
+- While paused, sync, triage, check-off and local drafts go on; the run line starts with
+  `PAUSED (writes held)` and Health says since when.
+- Only one `assistant run` polls at a time: a second one, say by hand while the service runs,
+  exits with a message.
+- To update the code: `assistant service stop`, `git pull`, `uv sync`, `assistant service start`.
 
 ## Development
 

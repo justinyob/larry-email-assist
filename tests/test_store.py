@@ -83,8 +83,14 @@ CREATE TABLE research_hits (
 """
 
 
+def downgrade_to_v7(conn: sqlite3.Connection) -> None:
+    """Undo the v8 change: app_state."""
+    conn.executescript("DROP TABLE app_state; PRAGMA user_version = 7;")
+
+
 def downgrade_to_v6(conn: sqlite3.Connection) -> None:
     """Undo the v7 changes: the To Do columns and todo_lists."""
+    downgrade_to_v7(conn)
     conn.executescript(
         "DROP INDEX idx_tasks_todo; DROP TABLE todo_lists;"
         "ALTER TABLE tasks DROP COLUMN todo_list_id; ALTER TABLE tasks DROP COLUMN todo_state;"
@@ -297,6 +303,29 @@ def test_version_5_database_gains_eval_columns_and_backfills_closed_via(tmp_path
     store.close()
 
 
+def test_version_7_database_gains_app_state_and_is_not_paused(tmp_path: Path) -> None:
+    path = tmp_path / "v7.db"
+    store = Store.open(path)
+    downgrade_to_v7(store.conn)
+    store.close()
+
+    store = Store.open(path)
+    assert schema_version(store.conn) == SCHEMA_VERSION == 8
+    assert "app_state" in table_names(store.conn)
+    assert not store.writes_paused()
+    store.close()
+
+
+def test_pause_and_resume_writes(store: Store) -> None:
+    assert store.writes_paused_since() is None
+    since = store.pause_writes()
+    assert store.writes_paused()
+    assert store.pause_writes() == since  # pausing again keeps the first time
+    assert store.resume_writes()
+    assert not store.writes_paused()
+    assert not store.resume_writes()
+
+
 def test_version_6_database_gains_todo_columns(tmp_path: Path) -> None:
     """A Phase 5a database (as on the work machine) gains the To Do columns and table; tasks
     already there are not mirrored (todo_state NULL)."""
@@ -318,7 +347,7 @@ def test_version_6_database_gains_todo_columns(tmp_path: Path) -> None:
     store.close()
 
     store = Store.open(path)
-    assert schema_version(store.conn) == SCHEMA_VERSION == 7
+    assert schema_version(store.conn) == SCHEMA_VERSION
     assert {"todo_list_id", "todo_state", "todo_status", "todo_note"} <= columns(
         store.conn, "tasks"
     )

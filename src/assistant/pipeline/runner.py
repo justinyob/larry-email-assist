@@ -49,6 +49,7 @@ class CycleResult:
     research: ResearchRunResult | None = None  # None when research is off
     todo_pull: TodoRunResult | None = None  # None when To Do sync is off
     todo_push: TodoRunResult | None = None
+    writes_paused: bool = False  # `assistant pause`: no Outlook or To Do writes this cycle
 
 
 class Runner:
@@ -94,10 +95,27 @@ class Runner:
         research = (
             None if self._researcher is None else self._researcher.run(retry_errors=retry_errors)
         )
-        drafts = None if self._drafter is None else self._drafter.run(retry_errors=retry_errors)
-        todo_push = None if self._todo is None else self._todo.push(retry_errors=retry_errors)
+        # Checked here, after the model work, so a pause during a long cycle still holds this
+        # cycle's writes; the Graph client also refuses any write while paused.
+        paused = self._store.writes_paused()
+        drafts = (
+            None
+            if self._drafter is None
+            else self._drafter.run(retry_errors=retry_errors, writes=not paused)
+        )
+        todo_push = (
+            None if self._todo is None or paused else self._todo.push(retry_errors=retry_errors)
+        )
         return CycleResult(
-            synced, sync_error, triage, resolve, drafts, research, todo_pull, todo_push
+            synced,
+            sync_error,
+            triage,
+            resolve,
+            drafts,
+            research,
+            todo_pull,
+            todo_push,
+            writes_paused=paused,
         )
 
     def run(

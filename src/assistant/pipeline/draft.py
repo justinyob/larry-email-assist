@@ -165,7 +165,19 @@ class DraftProcessor:
         self._model_ok: bool | None = None
         self._styles: list[str] | None = None
 
-    def run(self, *, retry_errors: bool = False) -> DraftRunResult:
+    def run(self, *, retry_errors: bool = False, writes: bool = True) -> DraftRunResult:
+        """One pass. With `writes=False` (`assistant pause`) it works as with Outlook writes
+        off: drafts are made locally and wait, and drafts already in Outlook are not
+        refreshed; all of it goes out on the first run after `assistant resume`."""
+        outlook = self._outlook
+        if not writes:
+            self._outlook = None
+        try:
+            return self._run(retry_errors=retry_errors)
+        finally:
+            self._outlook = outlook
+
+    def _run(self, *, retry_errors: bool) -> DraftRunResult:
         result = DraftRunResult()
         self._model_ok = None
         self._styles = None

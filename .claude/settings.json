@@ -46,7 +46,19 @@
       "Bash(curl http://localhost:8765/tasks:*)",
       "Bash(curl -s http://localhost:8765/tasks:*)",
       "Bash(curl http://127.0.0.1:8765/eval/research:*)",
-      "Bash(curl -s http://127.0.0.1:8765/eval/research:*)"
+      "Bash(curl -s http://127.0.0.1:8765/eval/research:*)",
+      "Bash(uv run assistant service:*)",
+      "Bash(uv run assistant resume:*)",
+      "Bash(assistant service:*)",
+      "Bash(assistant resume:*)",
+      "Bash(uv run python -m assistant service:*)",
+      "Bash(uv run python -m assistant resume:*)",
+      "Bash(python -m assistant service:*)",
+      "Bash(python -m assistant resume:*)",
+      "Bash(uv run python -m assistant web:*)",
+      "Bash(uv run python -m assistant tasks:*)",
+      "Bash(python -m assistant web:*)",
+      "Bash(python -m assistant tasks:*)"
     ]
   }
 }

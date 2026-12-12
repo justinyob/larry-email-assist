@@ -23,7 +23,7 @@ from typing import Any, Literal, NamedTuple, Self
 
 from assistant.mailbox import EmailAddress, Folder, MailMessage
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # Statements that take a database from version N-1 to N. Version 1 is the Phase 0 schema.
 MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -107,6 +107,13 @@ WHERE status IN ('done', 'dismissed')""",
   display_name  TEXT NOT NULL,
   delta_link    TEXT,
   synced_at     TEXT
+)""",
+    ),
+    8: (
+        """CREATE TABLE IF NOT EXISTS app_state (
+  key         TEXT PRIMARY KEY,
+  value       TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
 )""",
     ),
 }
@@ -2005,6 +2012,37 @@ class Store:
             f"UPDATE research_hits SET used = 1 WHERE id IN ({marks})",  # noqa: S608
             tuple(hit_ids),
         ).rowcount
+
+    # -- kill switch (Phase 5c) --------------------------------------------------------------
+    #
+    # `assistant pause` stops every Microsoft 365 write (drafts into Outlook, To Do) at once:
+    # the runner checks this at the start of each cycle, and the Graph client before each write.
+    # Sync, triage, check-off and local drafts go on; their writes wait for `assistant resume`.
+
+    def pause_writes(self) -> str:
+        """Pause writes. Returns when they were paused (unchanged if already paused)."""
+        now = utc_now_iso()
+        self.conn.execute(
+            "INSERT OR IGNORE INTO app_state (key, value, updated_at) "
+            "VALUES ('writes_paused', ?, ?)",
+            (now, now),
+        )
+        since = self.writes_paused_since()
+        assert since is not None  # noqa: S101 - just written
+        return since
+
+    def resume_writes(self) -> bool:
+        """Resume writes. False if they were not paused."""
+        return bool(self.conn.execute("DELETE FROM app_state WHERE key = 'writes_paused'").rowcount)
+
+    def writes_paused_since(self) -> str | None:
+        row = self.conn.execute(
+            "SELECT value FROM app_state WHERE key = 'writes_paused'"
+        ).fetchone()
+        return None if row is None else str(row["value"])
+
+    def writes_paused(self) -> bool:
+        return self.writes_paused_since() is not None
 
     # -- To Do mirror (Phase 5b) -------------------------------------------------------------
     #

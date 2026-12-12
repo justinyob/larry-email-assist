@@ -4,6 +4,10 @@
 {% block content %}
 {% set h = s.health %}
 <h1>Health</h1>
+{% if h.writes_paused_since %}
+<p class="error">Writes are paused since {{ h.writes_paused_since }} (<code>assistant pause</code>).
+Nothing is written to Outlook or To Do; sync, triage and local drafts go on. <code>assistant resume</code> sends what is held.</p>
+{% endif %}
 {% if h.llm_server_ok %}
 <p class="ok">llama-server is up ({{ h.llm_server_url }}).</p>
 {% else %}
