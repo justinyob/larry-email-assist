@@ -894,12 +894,17 @@ class Store:
         return closed
 
     def _drop_local_drafts(self, task_ids: Sequence[int], status: str, now: str) -> None:
-        """Abandon live, local-only drafts of these tasks that cover no active task any more.
-        Call inside a transaction, after the tasks were closed."""
+        """Abandon live, local-only drafts of these tasks that cover no active task any more,
+        including drafts queued for Outlook (`creating`, no Outlook id yet), so closing a task
+        keeps its draft out of Outlook. Call inside a transaction, after the tasks were closed.
+
+        A `creating` draft whose createReplyAll was cut short by a crash may have left a tagged
+        draft in Outlook; it is not adopted after this, and is yours to delete.
+        """
         self.conn.execute(
             f"""
             UPDATE drafts SET status = 'abandoned', note = ?, updated_at = ?
-            WHERE status IN ('created', 'stale') AND graph_draft_id IS NULL
+            WHERE status IN ({_LIVE_SQL}) AND graph_draft_id IS NULL
               AND id IN (SELECT draft_id FROM draft_tasks
                          WHERE task_id IN ({",".join("?" * len(task_ids))}))
               AND NOT EXISTS (
