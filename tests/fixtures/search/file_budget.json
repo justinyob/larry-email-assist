@@ -1,0 +1,30 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#search",
+  "value": [
+    {
+      "searchTerms": ["acme", "budget"],
+      "hitsContainers": [
+        {
+          "total": 1,
+          "moreResultsAvailable": false,
+          "hits": [
+            {
+              "hitId": "01SYNTHETICFILEID001",
+              "rank": 1,
+              "summary": "<c0>Acme</c0> <c0>Budget</c0> FY27 &amp; forecast <ddd/>",
+              "resource": {
+                "@odata.type": "#microsoft.graph.driveItem",
+                "createdDateTime": "@days_ago:20",
+                "lastModifiedDateTime": "@days_ago:5",
+                "name": "Acme budget FY27.xlsx",
+                "webUrl": "https://example.sharepoint.com/sites/finance/Acme%20budget%20FY27.xlsx",
+                "createdBy": {"user": {"displayName": "Pat Kim"}},
+                "lastModifiedBy": {"user": {"displayName": "Sam Lee"}}
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

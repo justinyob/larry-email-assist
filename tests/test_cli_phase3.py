@@ -37,7 +37,9 @@ def signed_in(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Authenticator, "token", lambda self, **kw: "synthetic-token")
     monkeypatch.setattr(Authenticator, "token_silent", lambda self: "synthetic-token")
     monkeypatch.setattr(
-        Authenticator, "__init__", lambda self, tenant_id, client_id, token_cache=None: None
+        Authenticator,
+        "__init__",
+        lambda self, tenant_id, client_id, token_cache=None, scopes=(): None,
     )
 
 
@@ -277,3 +279,40 @@ def test_eval_rate_summary_passes_and_skip_quit(
 def test_eval_rate_without_ratings_fails(db: Store) -> None:
     result = runner.invoke(cli.app, ["eval", "rate", "--summary"])
     assert result.exit_code == 1 and "ratings: 0" in result.output
+
+
+# -- Phase 4: research in `run` --------------------------------------------------------------
+
+
+def test_run_keeps_research_off_by_default(
+    signed_in: None, db: Store, fakes: tuple[FakeGraph, FakeModel]
+) -> None:
+    graph, model = fakes
+    result = runner.invoke(cli.app, ["run", "--once"])
+    assert result.exit_code == 0, result.output
+    assert "Research: off (ASSISTANT_RESEARCH_SOURCES is empty)." in result.output
+    assert "research:" not in result.output
+    assert model.stage_calls("plan_research") == []
+    assert graph.search_requests() == []
+
+
+def test_run_researches_then_drafts_in_one_cycle(
+    signed_in: None,
+    db: Store,
+    fakes: tuple[FakeGraph, FakeModel],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    graph, model = fakes
+    monkeypatch.setenv("ASSISTANT_RESEARCH_SOURCES", "message,chat")
+    model.research[FIGURES] = [{"entity": "chat", "text": "acme budget"}]
+    model.sources[FIGURES] = [1]
+    graph.searches[("chatMessage", "acme budget")] = "search/chat_budget.json"
+    result = runner.invoke(cli.app, ["run", "--once"])
+    assert result.exit_code == 0, result.output
+    assert "Research: message, chat." in result.output
+    assert "research: 1 task(s), 0 without lookup, 1 search(es), 2 hit(s)" in result.output
+    assert "drafts: 1 new" in result.output
+    (call,) = model.stage_calls("draft")
+    assert len(call.payload["research_hits"]) == 2
+    # Counts only: no hit text in the output.
+    assert "40k" not in result.output

@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
@@ -61,6 +61,10 @@ EXAMPLE_AUTOMATED_SENDER_PATTERNS: tuple[str, ...] = (
     r"^[^@]*(no[-_.]?reply|do[-_.]?not[-_.]?reply)[^@]*@",
     r"^(notifications?|notify|alerts?|mailer-daemon|postmaster|bounces?)([-+._][^@]*)?@",
 )
+
+
+ResearchSource = Literal["message", "chat", "file"]
+RESEARCH_SOURCES: tuple[ResearchSource, ...] = ("message", "chat", "file")
 
 
 class Settings(BaseSettings):
@@ -114,6 +118,11 @@ class Settings(BaseSettings):
     draft_category: str = Field(default="AI draft", min_length=1, max_length=255)
     # Recent sent replies shown to the model as style examples (the draft schema allows 5).
     style_examples: int = Field(default=4, ge=0, le=5)
+    # Research before drafting (Phase 4): comma-separated sources to search, any of message
+    # (your mail; covered by Mail.Read), chat (Teams chats; adds Chat.Read) and file (OneDrive
+    # and SharePoint; adds Files.Read.All). Empty: research is off. Each added source makes the
+    # next sign-in ask for consent to its permission, which may need your admin.
+    research_sources: Annotated[list[ResearchSource], NoDecode] = Field(default_factory=list)
 
     # Other addresses that are you (comma-separated), in addition to user_email and /me.
     user_aliases: Annotated[list[str], NoDecode] = Field(default_factory=list)
@@ -128,6 +137,21 @@ class Settings(BaseSettings):
     def _parse_aliases(cls, value: Any) -> Any:
         if isinstance(value, str):
             return [part.strip() for part in value.split(",") if part.strip()]
+        return value
+
+    @field_validator("research_sources", mode="before")
+    @classmethod
+    def _parse_sources(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            value = [part.strip().lower() for part in value.split(",") if part.strip()]
+        if isinstance(value, list):
+            unknown = [v for v in value if v not in RESEARCH_SOURCES]
+            if unknown:
+                raise ValueError(
+                    f"ASSISTANT_RESEARCH_SOURCES: unknown source(s) {unknown}; "
+                    f"use any of {', '.join(RESEARCH_SOURCES)}"
+                )
+            return list(dict.fromkeys(value))
         return value
 
     @field_validator("automated_sender_patterns", mode="before")

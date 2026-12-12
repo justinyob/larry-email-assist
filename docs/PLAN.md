@@ -80,7 +80,7 @@ Register a single-tenant public client app with redirect URI `http://localhost`.
 | 0 | `User.Read`, `offline_access` | Sign-in and token refresh |
 | 1 and 2 | `Mail.Read` | Delta sync of Inbox and Sent Items |
 | 3 | `Mail.ReadWrite` | Creating and updating reply drafts |
-| 4 | `Chat.Read`, `Files.Read.All`, `Sites.Read.All` | Search across Teams chats, OneDrive and SharePoint |
+| 4 | `Chat.Read`, `Files.Read.All` | Search across Teams chats, OneDrive and SharePoint. **Changed 2026-12-12:** no `Sites.Read.All`; `Files.Read.All` covers `driveItem` search. Mail search needs only `Mail.Read`. Each is requested only for the sources turned on in `ASSISTANT_RESEARCH_SOURCES`. |
 | 5 | `Tasks.ReadWrite` | Microsoft To Do sync |
 
 Never request `Mail.Send`. Without it the token itself cannot send mail, whatever the code does.
@@ -392,7 +392,7 @@ Phase 3 writes a reply draft into the Outlook Drafts folder for each open reply 
 
 ## Phase 4: research across mail, chats and files
 
-Phase 4 grounds drafts in what your tenant already knows, using Graph search under your own permissions. It needs `Chat.Read`, `Files.Read.All` and `Sites.Read.All`.
+Phase 4 grounds drafts in what your tenant already knows, using Graph search under your own permissions. It needs `Chat.Read` for chats and `Files.Read.All` for files; mail search is covered by `Mail.Read`. **Changed 2026-12-12:** research is off until `ASSISTANT_RESEARCH_SOURCES` lists sources (`message`, `chat`, `file`), and only the listed sources' permissions are requested, so mail can be searched before an admin consents to the others.
 
 **Build (`graph/search.py`, `pipeline/research.py`)**
 
@@ -403,6 +403,7 @@ Phase 4 grounds drafts in what your tenant already knows, using Graph search und
 5. Fetch the full body for the top two mail hits. Files and chats contribute snippets only in this version.
 6. Store hits in `research_hits`, and cap research context at about 2,500 tokens.
 7. Pass hits to the draft stage as a numbered list. The draft returns `sources_used`, which sets `used = 1`.
+8. **Added 2026-12-12:** research runs in `run` between check-off and drafting, and a conversation is not drafted while one of its draftable tasks waits for research. The research status is stored on the task (`tasks.research_status`, schema v5), with its hits in the same transaction, so a crash or replay never researches a task twice. A 4xx from search (e.g. 403 without consent) drops that query and is counted in the `run` line; other Graph errors stop the stage until the next cycle. Invalid planner output marks the task `error` until `run --retry-errors`; it is drafted without research meanwhile.
 
 **Rules**
 

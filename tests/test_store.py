@@ -74,8 +74,27 @@ CREATE TABLE drafts (
 """
 
 
+V4_RESEARCH_HITS = """
+CREATE TABLE research_hits (
+  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES tasks(id),
+  source_type TEXT NOT NULL, source_id TEXT, title TEXT, snippet TEXT, web_url TEXT,
+  rank INTEGER, used INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+
+def downgrade_to_v4(conn: sqlite3.Connection) -> None:
+    """Undo the v5 changes: research_status and the research_hits additions."""
+    conn.executescript(
+        "DROP TABLE research_hits;"
+        + V4_RESEARCH_HITS
+        + "ALTER TABLE tasks DROP COLUMN research_status; PRAGMA user_version = 4;"
+    )
+
+
 def downgrade_drafts_to_v3(conn: sqlite3.Connection) -> None:
     """Replace the v4 drafts tables with the v1-v3 drafts table (unchanged until v4)."""
+    downgrade_to_v4(conn)
     conn.executescript(
         "DROP TABLE draft_tasks; DROP TABLE drafts;"
         + V3_DRAFTS
@@ -102,7 +121,7 @@ def test_version_1_database_is_migrated_in_place(tmp_path: Path) -> None:
     assert "question_text" not in columns(connect(path), "tasks")
 
     store = Store.open(path)
-    assert schema_version(store.conn) == SCHEMA_VERSION == 4
+    assert schema_version(store.conn) == SCHEMA_VERSION
     assert {"question_text", "redraft_requested"} <= columns(store.conn, "tasks")
     assert "reopened_at" in columns(store.conn, "resolutions")
     assert len(store.recent_llm_calls()) == 1
@@ -129,7 +148,7 @@ def test_version_2_database_gains_resolutions_and_keeps_rows(tmp_path: Path) -> 
     store.close()
 
     store = Store.open(path)
-    assert schema_version(store.conn) == 4
+    assert schema_version(store.conn) == SCHEMA_VERSION
     assert store.get_message(row.id) is not None
     assert {"task_id", "message_id", "verdict", "reopened_at"} <= columns(store.conn, "resolutions")
     store.close()
@@ -161,7 +180,7 @@ def test_version_3_database_gains_draft_tasks_and_keeps_rows(tmp_path: Path) -> 
     store.close()
 
     store = Store.open(path)
-    assert schema_version(store.conn) == 4
+    assert schema_version(store.conn) == SCHEMA_VERSION
     assert store.get_message(row.id) is not None
     assert store.get_task(task.id) == task
     assert {"conversation_id", "quoted_html", "change_key", "user_edited", "note"} <= columns(
@@ -171,6 +190,39 @@ def test_version_3_database_gains_draft_tasks_and_keeps_rows(tmp_path: Path) -> 
     assert draft.body_text == "Old."
     full = store.get_draft(draft.id)
     assert full is not None and full.conversation_id == "conv-K" and full.task_ids == (task.id,)
+    store.close()
+
+
+def test_version_4_database_gains_research_columns_and_keeps_rows(tmp_path: Path) -> None:
+    """A Phase 3 database (as on the work machine) gains research_status and the research_hits
+    columns; existing tasks are not researched yet (NULL)."""
+    from assistant.db.store import NewResearchHit, NewTask
+    from tests.builders import mail, store_mail
+
+    path = tmp_path / "v4.db"
+    store = Store.open(path)
+    row = store_mail(store, mail(subject="Keep me", conversation_id="conv-R"))
+    store.commit_triage(
+        row.id,
+        status="done",
+        category="needs_reply",
+        triage_json={},
+        tasks=[NewTask("Reply to Alex", "", "reply", "Alex", None, None)],
+    )
+    (task,) = store.tasks_in_conversation("conv-R")
+    downgrade_to_v4(store.conn)
+    store.close()
+
+    store = Store.open(path)
+    assert schema_version(store.conn) == SCHEMA_VERSION == 5
+    assert store.get_task(task.id) == task
+    assert store.research_status(task.id) is None
+    assert {"author", "hit_date", "query_text", "body_text"} <= columns(store.conn, "research_hits")
+    hit = NewResearchHit("chat", "c1", "", "Budget is 40k", "Sam", "2026-12-01", "u", "budget")
+    assert store.commit_research(task.id, "done", [hit])
+    assert not store.commit_research(task.id, "done", [hit])  # replay is a no-op
+    (stored,) = store.research_hits([task.id])
+    assert (stored.snippet, stored.rank, stored.used) == ("Budget is 40k", 1, False)
     store.close()
 
 

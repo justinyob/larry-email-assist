@@ -1,0 +1,70 @@
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#search",
+  "value": [
+    {
+      "searchTerms": ["acme", "budget"],
+      "hitsContainers": [
+        {
+          "total": 4,
+          "moreResultsAvailable": false,
+          "hits": [
+            {
+              "hitId": "AAMkOwnThread+01=",
+              "rank": 1,
+              "summary": "Could you confirm the <c0>Acme</c0> <c0>budget</c0>?",
+              "resource": {
+                "@odata.type": "#microsoft.graph.message",
+                "id": "AAMkOwnThread+01=",
+                "subject": "Acme budget",
+                "receivedDateTime": "@hours_ago:10",
+                "conversationId": "conv-R",
+                "webLink": "https://outlook.example.com/owa/?ItemID=own",
+                "from": {"emailAddress": {"name": "Alex Doe", "address": "alex.doe@example.com"}}
+              }
+            },
+            {
+              "hitId": "AAMkBudgetMail/01=",
+              "rank": 2,
+              "summary": "Finance signed off the <c0>Acme</c0> <c0>budget</c0> at 40k<ddd/>",
+              "resource": {
+                "@odata.type": "#microsoft.graph.message",
+                "id": "AAMkBudgetMail/01=",
+                "subject": "Acme budget approved",
+                "receivedDateTime": "@days_ago:4",
+                "conversationId": "conv-finance",
+                "webLink": "https://outlook.example.com/owa/?ItemID=budget1",
+                "from": {"emailAddress": {"name": "Pat Kim", "address": "pat.kim@example.com"}}
+              }
+            },
+            {
+              "hitId": "AAMkBudgetMail02=",
+              "rank": 3,
+              "summary": "<c0>Acme</c0> kickoff agenda",
+              "resource": {
+                "@odata.type": "#microsoft.graph.message",
+                "id": "AAMkBudgetMail02=",
+                "subject": "Acme kickoff",
+                "receivedDateTime": "@days_ago:6",
+                "conversationId": "conv-kickoff",
+                "from": {"emailAddress": {"name": "Pat Kim", "address": "pat.kim@example.com"}}
+              }
+            },
+            {
+              "hitId": "AAMkBudgetMail03=",
+              "rank": 4,
+              "summary": "Old <c0>budget</c0> thread",
+              "resource": {
+                "@odata.type": "#microsoft.graph.message",
+                "id": "AAMkBudgetMail03=",
+                "subject": "Budget 2025",
+                "receivedDateTime": "@days_ago:9",
+                "conversationId": "conv-old-budget",
+                "from": {"emailAddress": {"name": "Pat Kim", "address": "pat.kim@example.com"}}
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -35,7 +35,9 @@ def signed_in(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(Authenticator, "token", lambda self, **kw: "synthetic-token")
     monkeypatch.setattr(Authenticator, "token_silent", lambda self: "synthetic-token")
     monkeypatch.setattr(
-        Authenticator, "__init__", lambda self, tenant_id, client_id, token_cache=None: None
+        Authenticator,
+        "__init__",
+        lambda self, tenant_id, client_id, token_cache=None, scopes=(): None,
     )
 
 

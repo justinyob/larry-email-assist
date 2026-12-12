@@ -40,6 +40,10 @@ class FakeModel:
     # naming every task, plus a counter so each draft text differs.
     drafts: dict[str, tuple[str, list[str]]] = field(default_factory=dict)
     draft_count: int = 0
+    # Task title -> research queries ({"entity": ..., "text": ...}). Unknown titles: none.
+    research: dict[str, list[dict[str, str]]] = field(default_factory=dict)
+    # First task title -> sources_used numbers the draft stage returns.
+    sources: dict[str, list[int]] = field(default_factory=dict)
     # Stages whose every reply is invalid JSON.
     invalid: set[str] = field(default_factory=set)
     # Stages where the server drops the connection.
@@ -101,9 +105,17 @@ class FakeModel:
             body, questions = self.drafts.get(
                 titles[0], (f"Draft {self.draft_count}: " + "; ".join(titles) + ".", [])
             )
-            content = json.dumps({"body": body, "open_questions": questions, "sources_used": []})
+            content = json.dumps(
+                {
+                    "body": body,
+                    "open_questions": questions,
+                    "sources_used": self.sources.get(titles[0], []),
+                }
+            )
+        elif stage == "plan_research":
+            content = json.dumps({"queries": self.research.get(payload["task"]["title"], [])})
         else:
-            raise AssertionError(f"Phase 3 should not call stage {stage}")
+            raise AssertionError(f"unexpected stage {stage}")
         reply = load_fixture("llm_chat_triage_ok.json")
         reply["choices"][0]["message"]["content"] = content
         return httpx.Response(200, json=reply)

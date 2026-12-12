@@ -67,10 +67,11 @@ from assistant.evals.run import (
     write_resolve_report,
 )
 from assistant.graph.allowlist import ForbiddenGraphRequest, no_owned_drafts
-from assistant.graph.auth import Authenticator, AuthError, build_token_cache
+from assistant.graph.auth import Authenticator, AuthError, build_token_cache, scopes_for
 from assistant.graph.client import GraphClient, GraphError, GraphUser, get_me
 from assistant.graph.drafts import GraphDrafts
 from assistant.graph.mail import GraphMailSource, GraphProtocolError
+from assistant.graph.search import GraphSearch
 from assistant.llm.check import BenchReport, CheckReport, run_bench, run_llm_check
 from assistant.llm.client import LLMCallFailed, LLMClient, LLMUnavailable
 from assistant.llm.schemas import STAGES, Category, Stage, Verdict
@@ -78,6 +79,7 @@ from assistant.llm.smoke import SMOKE_IDENTITY
 from assistant.mailbox import DeltaReset
 from assistant.pipeline.draft import DraftProcessor
 from assistant.pipeline.prefilter import Owner, compile_patterns
+from assistant.pipeline.research import ResearchProcessor
 from assistant.pipeline.resolve import ResolveProcessor
 from assistant.pipeline.runner import CycleResult, Runner
 from assistant.pipeline.sync import sync_all
@@ -145,7 +147,12 @@ def whoami(
         cache = build_token_cache(
             settings.token_cache_path, allow_plaintext=settings.allow_plaintext_token_cache
         )
-        auth = Authenticator(tenant_id, client_id, token_cache=cache)
+        auth = Authenticator(
+            tenant_id,
+            client_id,
+            token_cache=cache,
+            scopes=scopes_for(settings.research_sources),
+        )
         auth.token(interactive=True, device_code=device_code, echo=typer.echo)
         graph = GraphClient(auth.token_silent)
         try:
@@ -296,7 +303,9 @@ def _session(
     cache = build_token_cache(
         settings.token_cache_path, allow_plaintext=settings.allow_plaintext_token_cache
     )
-    auth = Authenticator(tenant_id, client_id, token_cache=cache)
+    auth = Authenticator(
+        tenant_id, client_id, token_cache=cache, scopes=scopes_for(settings.research_sources)
+    )
     auth.token(interactive=True, device_code=device_code, echo=typer.echo)
     graph = GraphClient(
         auth.token_silent,
@@ -379,6 +388,21 @@ def _print_cycle(result: CycleResult) -> None:
         line += f", {r.errors} error(s)"
     if r.requeued:
         line += f", {r.requeued} re-queued"
+    rs = result.research
+    if rs is not None:
+        line += (
+            f"; research: {rs.planned} task(s), {rs.skipped} without lookup, "
+            f"{rs.searches} search(es), {rs.hits} hit(s)"
+        )
+        if rs.errors:
+            line += f", {rs.errors} error(s)"
+        if rs.search_errors:
+            codes = ", ".join(sorted(rs.search_error_codes))
+            line += f", {rs.search_errors} search(es) refused ({codes})"
+        if rs.requeued:
+            line += f", {rs.requeued} re-queued"
+        if rs.graph_error:
+            line += f" (stopped: {rs.graph_error})"
     d = result.drafts
     if d is not None:
         line += f"; drafts: {d.created} new, {d.refreshed} refreshed, {d.pushed} to Outlook"
@@ -393,7 +417,7 @@ def _print_cycle(result: CycleResult) -> None:
                 line += f", {count} {label}"
         if d.graph_error:
             line += f" (Outlook unreachable: {d.graph_error})"
-    if t.paused or r.paused or (d is not None and d.paused):
+    if t.paused or r.paused or (d is not None and d.paused) or (rs is not None and rs.paused):
         line += "; PAUSED: llama-server not ready, messages stay pending"
     typer.echo(line)
 
@@ -405,7 +429,10 @@ def run(
         bool,
         typer.Option(
             "--retry-errors",
-            help="Re-queue messages whose triage or check-off failed, and drafts that failed.",
+            help=(
+                "Re-queue messages whose triage or check-off failed, and drafts and research "
+                "that failed."
+            ),
         ),
     ] = False,
     requeue_rule: Annotated[
@@ -450,6 +477,18 @@ def run(
                     category=settings.draft_category,
                     style_examples=settings.style_examples,
                     push_limit=push_limit,
+                    research=bool(settings.research_sources),
+                )
+                researcher = (
+                    ResearchProcessor(
+                        store,
+                        llm,
+                        GraphSearch(session.graph),
+                        session.source,
+                        sources=settings.research_sources,
+                    )
+                    if settings.research_sources
+                    else None
                 )
                 runner_ = Runner(
                     store=store,
@@ -457,6 +496,7 @@ def run(
                     processor=processor,
                     resolver=ResolveProcessor(store, llm),
                     drafter=drafter,
+                    researcher=researcher,
                     owner=session.owner,
                     backfill_days=settings.backfill_days,
                 )
@@ -464,6 +504,11 @@ def run(
                     f"Drafts: Outlook Drafts folder, category {settings.draft_category!r}."
                     if settings.drafts_to_outlook
                     else "Drafts: local only (ASSISTANT_DRAFTS_TO_OUTLOOK=false)."
+                )
+                typer.echo(
+                    f"Research: {', '.join(settings.research_sources)}."
+                    if settings.research_sources
+                    else "Research: off (ASSISTANT_RESEARCH_SOURCES is empty)."
                 )
                 if not once:
                     typer.echo(f"Polling every {settings.poll_interval_s} s. Ctrl+C to stop.")

@@ -1,9 +1,10 @@
-"""The polling loop: sync, then triage and extraction, then check-off from Sent Items, then reply
-drafts, then sleep (default 120 s).
+"""The polling loop: sync, then triage and extraction, then check-off from Sent Items, then
+research (Phase 4, when on), then reply drafts, then sleep (default 120 s).
 
 Triage runs before resolution, so a request and your reply that arrive in the same cycle are
 matched in that cycle. Check-off runs before drafting, so a task your reply just closed is not
 drafted, and a follow-up is triaged (its new tasks known) before the draft is refreshed.
+Research runs right before drafting, so a new task is researched and drafted in one cycle.
 
 A sync failure (Graph error, network) is logged and the cycle still processes what is already
 queued. A llama-server outage pauses processing; sync keeps running. Sign-in problems and
@@ -26,6 +27,7 @@ from assistant.graph.mail import GraphProtocolError
 from assistant.mailbox import DeltaReset, MailSource
 from assistant.pipeline.draft import DraftProcessor, DraftRunResult
 from assistant.pipeline.prefilter import Owner
+from assistant.pipeline.research import ResearchProcessor, ResearchRunResult
 from assistant.pipeline.resolve import ResolveProcessor, ResolveRunResult
 from assistant.pipeline.sync import FolderSyncResult, sync_all
 from assistant.pipeline.triage import TriageProcessor, TriageRunResult
@@ -40,6 +42,7 @@ class CycleResult:
     triage: TriageRunResult
     resolve: ResolveRunResult
     drafts: DraftRunResult | None = None  # None when no drafting stage is configured
+    research: ResearchRunResult | None = None  # None when research is off
 
 
 class Runner:
@@ -52,6 +55,7 @@ class Runner:
         resolver: ResolveProcessor,
         owner: Owner,
         drafter: DraftProcessor | None = None,
+        researcher: ResearchProcessor | None = None,
         backfill_days: int,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], None] = time.sleep,
@@ -61,6 +65,7 @@ class Runner:
         self._processor = processor
         self._resolver = resolver
         self._drafter = drafter
+        self._researcher = researcher
         self._owner = owner
         self._backfill = timedelta(days=backfill_days)
         self._clock = clock
@@ -77,8 +82,11 @@ class Runner:
             log.warning("sync failed: %s", sync_error)
         triage = self._processor.run(retry_errors=retry_errors, requeue_rule=requeue_rule)
         resolve = self._resolver.run(retry_errors=retry_errors)
+        research = (
+            None if self._researcher is None else self._researcher.run(retry_errors=retry_errors)
+        )
         drafts = None if self._drafter is None else self._drafter.run(retry_errors=retry_errors)
-        return CycleResult(synced, sync_error, triage, resolve, drafts)
+        return CycleResult(synced, sync_error, triage, resolve, drafts, research)
 
     def run(
         self,

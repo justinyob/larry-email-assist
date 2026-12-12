@@ -23,7 +23,7 @@ from typing import Any, Literal, Self
 
 from assistant.mailbox import EmailAddress, Folder, MailMessage
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # Statements that take a database from version N-1 to N. Version 1 is the Phase 0 schema.
 MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -73,6 +73,15 @@ WHERE conversation_id IS NULL""",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_drafts_live_conv ON drafts(conversation_id) "
         "WHERE status IN ('creating', 'created', 'stale')",
     ),
+    5: (
+        "ALTER TABLE tasks ADD COLUMN research_status TEXT",
+        "ALTER TABLE research_hits ADD COLUMN author TEXT",
+        "ALTER TABLE research_hits ADD COLUMN hit_date TEXT",
+        "ALTER TABLE research_hits ADD COLUMN query_text TEXT",
+        "ALTER TABLE research_hits ADD COLUMN body_text TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_research_hits_source "
+        "ON research_hits(task_id, source_type, source_id)",
+    ),
 }
 
 Direction = Literal["in", "out"]
@@ -85,6 +94,8 @@ DraftStatus = Literal["creating", "created", "stale", "sent", "abandoned", "fail
 # A live draft still stands for the work owed. `creating` counts: the Outlook draft may exist.
 LIVE_DRAFT_STATUSES: tuple[DraftStatus, ...] = ("creating", "created", "stale")
 REPLY_TASK_KINDS: tuple[str, ...] = ("reply", "both")
+ResearchStatus = Literal["done", "skipped", "error"]
+SourceType = Literal["message", "chat", "file"]
 
 
 class SchemaVersionError(Exception):
@@ -274,6 +285,54 @@ class TaskRow:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             resolved_by_message_id=row["resolved_by_message_id"],
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class NewResearchHit:
+    """A search result to store for a task. Untrusted content."""
+
+    source_type: SourceType
+    source_id: str
+    title: str
+    snippet: str
+    author: str
+    hit_date: str
+    web_url: str
+    query_text: str
+    body_text: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchHitRow:
+    id: int
+    task_id: int
+    source_type: SourceType
+    source_id: str
+    title: str
+    snippet: str
+    author: str
+    hit_date: str
+    web_url: str
+    rank: int
+    used: bool
+    body_text: str | None
+
+    @classmethod
+    def from_row(cls, row: sqlite3.Row) -> ResearchHitRow:
+        return cls(
+            id=row["id"],
+            task_id=row["task_id"],
+            source_type=row["source_type"],
+            source_id=row["source_id"] or "",
+            title=row["title"] or "",
+            snippet=row["snippet"] or "",
+            author=row["author"] or "",
+            hit_date=row["hit_date"] or "",
+            web_url=row["web_url"] or "",
+            rank=row["rank"] or 0,
+            used=bool(row["used"]),
+            body_text=row["body_text"],
         )
 
 
@@ -1726,6 +1785,108 @@ class Store:
         task = self.get_task(task_id)
         assert task is not None  # noqa: S101 - just read
         return task, None if live is None else self.get_draft(live["id"])
+
+    # -- research (Phase 4) ------------------------------------------------------------------
+    #
+    # A draftable reply task is researched once: research_status goes from NULL to done,
+    # skipped or error in the same transaction that stores its hits, so a replay is a no-op.
+    # `run --retry-errors` puts error back to NULL.
+
+    def research_queue(self) -> list[TaskRow]:
+        """Draftable reply tasks not researched yet, oldest first."""
+        rows = self.conn.execute(
+            f"SELECT t.* FROM tasks t WHERE {_DRAFTABLE_SQL} AND t.research_status IS NULL "  # noqa: S608
+            "ORDER BY t.id"
+        ).fetchall()
+        return [TaskRow.from_row(row) for row in rows]
+
+    def research_pending(self, conversation_id: str) -> bool:
+        """Whether a draftable task in the conversation still waits for research."""
+        return (
+            self.conn.execute(
+                f"SELECT 1 FROM tasks t WHERE t.conversation_id = ? AND {_DRAFTABLE_SQL} "  # noqa: S608
+                "AND t.research_status IS NULL LIMIT 1",
+                (conversation_id,),
+            ).fetchone()
+            is not None
+        )
+
+    def research_status(self, task_id: int) -> ResearchStatus | None:
+        row = self.conn.execute(
+            "SELECT research_status FROM tasks WHERE id = ?", (task_id,)
+        ).fetchone()
+        return None if row is None else row["research_status"]
+
+    def conversation_message_ids(self, conversation_id: str) -> set[str]:
+        rows = self.conn.execute(
+            "SELECT id FROM messages WHERE conversation_id = ?", (conversation_id,)
+        ).fetchall()
+        return {r["id"] for r in rows}
+
+    def commit_research(
+        self, task_id: int, status: ResearchStatus, hits: Sequence[NewResearchHit] = ()
+    ) -> bool:
+        """Store a task's hits (ranked in the order given) and its research status, in one
+        transaction. False, and nothing written, if the task was researched already."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT research_status FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            if row is None or row["research_status"] is not None:
+                return False
+            conn.execute("DELETE FROM research_hits WHERE task_id = ?", (task_id,))
+            for rank, hit in enumerate(hits, start=1):
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO research_hits
+                      (task_id, source_type, source_id, title, snippet, web_url, rank, used,
+                       author, hit_date, query_text, body_text)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+                    """,
+                    (
+                        task_id,
+                        hit.source_type,
+                        hit.source_id,
+                        hit.title,
+                        hit.snippet,
+                        hit.web_url,
+                        rank,
+                        hit.author,
+                        hit.hit_date,
+                        hit.query_text,
+                        hit.body_text,
+                    ),
+                )
+            conn.execute(
+                "UPDATE tasks SET research_status = ?, updated_at = ? WHERE id = ?",
+                (status, utc_now_iso(), task_id),
+            )
+        return True
+
+    def requeue_research_errors(self) -> int:
+        return self.conn.execute(
+            "UPDATE tasks SET research_status = NULL WHERE research_status = 'error'"
+        ).rowcount
+
+    def research_hits(self, task_ids: Sequence[int]) -> list[ResearchHitRow]:
+        """The hits of these tasks, by task then rank."""
+        if not task_ids:
+            return []
+        marks = ",".join("?" * len(task_ids))
+        rows = self.conn.execute(
+            f"SELECT * FROM research_hits WHERE task_id IN ({marks}) ORDER BY task_id, rank, id",  # noqa: S608
+            tuple(task_ids),
+        ).fetchall()
+        return [ResearchHitRow.from_row(r) for r in rows]
+
+    def mark_hits_used(self, hit_ids: Sequence[int]) -> int:
+        if not hit_ids:
+            return 0
+        marks = ",".join("?" * len(hit_ids))
+        return self.conn.execute(
+            f"UPDATE research_hits SET used = 1 WHERE id IN ({marks})",  # noqa: S608
+            tuple(hit_ids),
+        ).rowcount
 
 
 def _sql_list(values: Iterable[str]) -> str:
