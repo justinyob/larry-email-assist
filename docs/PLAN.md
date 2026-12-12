@@ -529,6 +529,55 @@ Inbound mail is attacker-controlled text, so safety rests on what the code is ab
 
 `assistant pause` stops draft and To Do writes at once. Revoking the app's consent in Entra cuts all access.
 
+## Running on the work machine
+
+Since 2026-12-12 development continues in Claude Code on the work machine (Windows, RTX 2000
+Ada 16 GB), next to the real mailbox. CLAUDE.md "Production machine" says what Claude Code may
+run and read there. This section replaces docs/HANDOFF.md.
+
+**State (2026-12-12)**
+
+- Phases 0 to 3 are closed (Phase 2's resolver-accuracy item optional, deferred). Phase 4 is
+  built and running with all three sources; its last Done-when item waits for rated pairs
+  (`assistant eval research`).
+- Production model: Qwen3.5-9B Q4_K_M, `{"enable_thinking": false}`. `llm-check`: 20/20 on
+  every stage, first attempt.
+- Delegated Graph permissions with admin consent: User.Read, Mail.Read, Mail.ReadWrite,
+  Chat.Read, ChannelMessage.Read.All, Files.Read.All, offline_access, openid, profile. The
+  tenant has also granted Sites.Read.All and Tasks.ReadWrite (Tasks.ReadWrite is Phase 5's).
+- `ASSISTANT_DRAFTS_TO_OUTLOOK=true`, `ASSISTANT_RESEARCH_SOURCES=message,chat,file`.
+
+**Decisions made with you**
+
+- Reply-all for every draft (Open decisions, 2026-12-06).
+- Approval requests from help-desk and approval portals are not tasks: their sender addresses,
+  plus `no[-_.]?reply` and `do[-_.]?not[-_.]?reply`, are in ASSISTANT_AUTOMATED_SENDER_PATTERNS
+  in .env, so that mail is skipped before triage. Triage-eval recall drops for any of it
+  labelled action_for_me. `extract.v2` makes link, button and portal responses `action` tasks.
+- Backlogs are cleared with `dismiss --before`: the 14-day backfill (2026-12-06) and everything
+  before 2026-12-12 (164 tasks). Ratings already given are kept.
+- Phase 3's follow-up refresh item was accepted on fixture tests (no colleague to test with).
+
+**Risks to watch in live use**
+
+- A draft flagged "edited by you" that nobody touched would mean Outlook changes `changeKey` by
+  itself; drafts would then stop being refreshed.
+- A draft deleted in Outlook is noticed only at the next follow-up in its thread or `redraft`.
+  (An unsent draft outside Drafts counts as deleted since 2026-12-12: Outlook moves deleted
+  drafts to Deleted Items, then Recoverable Items, where their id still finds them.)
+- A follow-up's quote stays on the message the draft was first created on.
+- A new request in a thread whose draft you edited gets no draft of its own; `assistant tasks`
+  shows it as waiting on that draft.
+
+**Working agreements**
+
+- This plan is the source of truth. One phase at a time; don't start the next unasked.
+- Branch first. Ask before each commit, push and merge; approval for one doesn't carry to the
+  next. Pull requests are squash-merged with the branch deleted.
+- Run `uv run pytest`, `uv run ruff check` and `uv run ruff format --check` before calling work
+  done.
+- You prefer a recommendation over a list of options, and plain wording.
+
 ## Open decisions
 
 Seven choices are still open. The first two block Phase 0.
