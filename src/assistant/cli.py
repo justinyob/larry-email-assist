@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import random
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -57,6 +58,20 @@ from assistant.evals.rate import (
     rating_for,
     ratings_path,
     render_draft_case,
+)
+from assistant.evals.research import (
+    MIN_PAIRS,
+    PairRating,
+    ResearchPair,
+    append_pair,
+    append_pair_rating,
+    compare,
+    load_pair_ratings,
+    load_pairs,
+    pair_ratings_path,
+    pairs_path,
+    render_pair,
+    unrated_pairs,
 )
 from assistant.evals.run import (
     EvalReport,
@@ -1268,4 +1283,180 @@ def eval_rate(
             store.close()
         typer.echo(f"Saved {added} rating(s) to {path}.")
     if not _print_draft_summary(settings):
+        raise typer.Exit(1)
+
+
+# -- eval research (Phase 4) -----------------------------------------------------------------
+
+
+def _print_research_summary(settings: Settings) -> bool:
+    ratings = list(load_pair_ratings(pair_ratings_path(settings.evalset_dir)).values())
+    pairs = load_pairs(pairs_path(settings.evalset_dir))
+    c = compare(ratings)
+
+    def fmt(value: float | None) -> str:
+        return "-" if value is None else f"{value:.2f}"
+
+    typer.echo(f"pairs: {len(pairs)} generated, {c.pairs} rated")
+    if not c.pairs:
+        return False
+    typer.echo(f"  mean score   with research {fmt(c.mean_with)}   without {fmt(c.mean_without)}")
+    typer.echo(f"  rated 4 or 5 with research {fmt(c.good_with)}   without {fmt(c.good_without)}")
+    typer.echo(f"  research better {c.wins}, same {c.ties}, worse {c.losses}")
+    if not c.enough:
+        typer.secho(f"  not enough yet: rate at least {MIN_PAIRS} pairs", fg="yellow")
+        return False
+    verdict = "PASS" if c.passed else "FAIL"
+    typer.secho(
+        f"  {verdict}  drafts with research score higher than without",
+        fg="green" if c.passed else "red",
+    )
+    return c.passed
+
+
+def _generate_research_pairs(
+    settings: Settings, count: int, seed: int | None, device_code: bool
+) -> None:
+    path = pairs_path(settings.evalset_dir)
+    done = {p.conversation_id for p in load_pairs(path)}
+    store = Store.open(settings.db_path)
+    made = failed = 0
+    try:
+        candidates = [
+            (conv, ids)
+            for conv, ids in store.research_eval_conversations().items()
+            if conv not in done
+        ]
+        random.Random(seed).shuffle(candidates)  # noqa: S311 - sampling, not security
+        candidates = candidates[:count]
+        typer.echo(f"{len(candidates)} conversation(s) with research to draft twice.")
+        if not candidates:
+            return
+        with _session(settings, device_code=device_code) as session:
+            llm = LLMClient(
+                settings.llm_base_url,
+                session.identity,
+                recorder=store,
+                timeout_s=settings.llm_timeout_s,
+                chat_template_kwargs=settings.llm_chat_template_kwargs,
+                extra_max_tokens=settings.llm_extra_max_tokens,
+            )
+            try:
+                llm.ensure_healthy()
+                drafter = DraftProcessor(
+                    store, llm, outlook=None, style_examples=settings.style_examples
+                )
+                for conv, ids in candidates:
+                    tasks = [t for t in (store.get_task(i) for i in ids) if t is not None]
+                    try:
+                        with_out, with_q, hits = drafter.generate(
+                            conv, tasks, research=True, ref_id=f"eval-research:{conv}:with"
+                        )
+                        without_out, without_q, _ = drafter.generate(
+                            conv, tasks, research=False, ref_id=f"eval-research:{conv}:without"
+                        )
+                    except LLMCallFailed:
+                        failed += 1
+                        continue
+                    append_pair(
+                        path,
+                        ResearchPair(
+                            conversation_id=conv,
+                            task_ids=[t.id for t in tasks],
+                            hits=hits,
+                            cited=len(set(with_out.output.sources_used)),
+                            with_text=with_out.output.body,
+                            without_text=without_out.output.body,
+                            with_questions=with_q,
+                            without_questions=without_q,
+                            model=with_out.model,
+                            prompt=with_out.prompt_version,
+                        ),
+                    )
+                    made += 1
+            finally:
+                llm.close()
+    except LLMUnavailable as exc:
+        raise _fail(Exception(f"{exc}. Start llama-server first."), 2) from exc
+    except GRAPH_ERRORS as exc:
+        raise _fail(exc) from exc
+    finally:
+        store.close()
+    typer.echo(f"Saved {made} pair(s) to {path}" + (f"; {failed} failed." if failed else "."))
+
+
+@eval_app.command("research")
+def eval_research(
+    generate: Annotated[
+        int | None,
+        typer.Option(
+            "--generate",
+            min=1,
+            help="Draft up to N researched conversations twice (with and without research). "
+            "Prints counts only.",
+        ),
+    ] = None,
+    count: Annotated[int, typer.Option(min=1, help="Pairs to rate this session.")] = 10,
+    seed: Annotated[int | None, typer.Option(help="Sampling seed.")] = None,
+    summary: Annotated[
+        bool, typer.Option("--summary", help="Only print the comparison. Counts only.")
+    ] = False,
+    device_code: DeviceCode = False,
+) -> None:
+    """Compare drafts with and without research on the same threads (Phase 4).
+
+    Without options: rate generated pairs blind, as drafts A and B in a random order, 1-5 each,
+    then print the comparison. Exits non-zero until at least 10 pairs are rated and drafts with
+    research score higher on average.
+    """
+    settings = _settings()
+    if generate is not None:
+        _generate_research_pairs(settings, generate, seed, device_code)
+        return
+    if not summary:
+        rated_path = pair_ratings_path(settings.evalset_dir)
+        rated = load_pair_ratings(rated_path)
+        cases = unrated_pairs(
+            load_pairs(pairs_path(settings.evalset_dir)), set(rated), count, seed=seed
+        )
+        typer.echo(f"{len(rated)} pair(s) rated so far; {len(cases)} to show.")
+        store = Store.open(settings.db_path)
+        added = 0
+        try:
+            for pair in cases:
+                with_first = random.random() < 0.5  # noqa: S311 - blinding, not security
+                first, second = (
+                    (pair.with_text, pair.without_text)
+                    if with_first
+                    else (pair.without_text, pair.with_text)
+                )
+                typer.echo("=" * 78)
+                typer.echo(render_pair(store, pair, first, second))
+                typer.echo("Draft A:")
+                score_a = _ask_score()
+                if score_a == "q":
+                    break
+                if score_a == "s":
+                    continue
+                typer.echo("Draft B:")
+                score_b = _ask_score()
+                if score_b == "q":
+                    break
+                if score_b == "s":
+                    continue
+                score_with, score_without = (score_a, score_b) if with_first else (score_b, score_a)
+                append_pair_rating(
+                    rated_path,
+                    PairRating(
+                        pair_id=pair.pair_id,
+                        score_with=score_with,
+                        score_without=score_without,
+                        with_shown_first=with_first,
+                    ),
+                )
+                added += 1
+        finally:
+            store.close()
+        typer.echo(f"Saved {added} rating(s) to {rated_path}.")
+    if not _print_research_summary(settings):
         raise typer.Exit(1)

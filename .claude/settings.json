@@ -32,7 +32,13 @@
       "Bash(assistant done:*)",
       "Bash(assistant dismiss:*)",
       "Bash(assistant reopen:*)",
-      "Bash(assistant redraft:*)"
+      "Bash(assistant redraft:*)",
+      "Bash(uv run assistant eval research)",
+      "Bash(uv run assistant eval research --count:*)",
+      "Bash(uv run assistant eval research --seed:*)",
+      "Bash(assistant eval research)",
+      "Bash(assistant eval research --count:*)",
+      "Bash(assistant eval research --seed:*)"
     ]
   }
 }
