@@ -425,8 +425,11 @@ def test_draft_updates_rules(store: Store) -> None:
     sent = reply(store, "Unrelated text.", message_id="sent-1")
     same = DraftRow(1, 7, "sent-1", "Other words.", "created")
     other = DraftRow(2, 7, "draft-x", "Other words.", "stale")
-    assert draft_updates([same, other], sent, "yes") == [(1, "sent"), (2, "abandoned")]
-    assert draft_updates([same, other], sent, "partial") == [(1, "sent")]
+    assert [u[:2] for u in draft_updates([same, other], sent, "yes")] == [
+        (1, "sent"),
+        (2, "abandoned"),
+    ]
+    assert [u[:2] for u in draft_updates([same, other], sent, "partial")] == [(1, "sent")]
     assert draft_updates([other], sent, "no") == []
 
 
@@ -460,3 +463,44 @@ def test_reopen_closed_by_hand_has_no_resolution(store: Store) -> None:
     store.close_task(t.id, "done", "closed by hand")
     reopened, resolution = store.reopen_task(t.id)
     assert reopened.status == "open" and resolution is None
+
+
+# -- Phase 5a: how much of a sent draft survived ---------------------------------------------
+
+
+def overlap_of(store: Store, draft_id: int) -> float | None:
+    draft = store.get_draft(draft_id)
+    assert draft is not None
+    return draft.sent_overlap
+
+
+def test_sent_and_abandoned_drafts_store_their_overlap(store: Store, model: FakeModel) -> None:
+    _, (t,) = request(store, (FIGURES, "reply"))
+    draft_id = drafted(store, t, graph_id="AAMkDraft02=")
+    reply(store, DRAFT, message_id="AAMkDraft02=")  # sent as is
+    model.verdicts[FIGURES] = ("yes", "Sent.")
+    processor(store).run()
+    assert store.get_draft_status(draft_id) == "sent"
+    assert overlap_of(store, draft_id) == 1.0
+
+    _, (t2,) = request(store, (FIGURES, "reply"), conv="conv-2")
+    unused = drafted(store, t2)
+    reply(store, "Done, see the shared folder.", conv="conv-2")
+    processor(store).run()
+    assert store.get_draft_status(unused) == "abandoned"
+    assert overlap_of(store, unused) is not None and overlap_of(store, unused) < 0.5  # type: ignore[operator]
+
+
+def test_draft_sent_after_its_task_was_closed_by_hand_is_matched_by_id(
+    store: Store, model: FakeModel
+) -> None:
+    _, (t,) = request(store, (FIGURES, "reply"))
+    draft_id = drafted(store, t, graph_id="AAMkDraft03=")
+    store.close_task(t.id, "done", "closed by hand")
+    assert store.get_draft_status(draft_id) == "created"  # in Outlook, so it stays
+    reply(store, "Hi Alex, northern region Q3 revenue was 4.2M. Jordan", message_id="AAMkDraft03=")
+    processor(store).run()
+    assert model.calls == []
+    assert store.get_draft_status(draft_id) == "sent"
+    overlap = overlap_of(store, draft_id)
+    assert overlap is not None and 0.5 <= overlap < 0.9  # lightly edited

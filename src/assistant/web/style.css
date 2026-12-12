@@ -1,0 +1,29 @@
+:root { color-scheme: light dark; --muted: #6b7280; --line: #d1d5db; --accent: #2563eb; }
+body { font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0; }
+nav { display: flex; gap: 1.25rem; padding: .75rem 1.5rem; border-bottom: 1px solid var(--line); }
+nav a { font-weight: 600; text-decoration: none; }
+main { max-width: 72rem; padding: 1rem 1.5rem 3rem; }
+h1 { font-size: 1.4rem; } h2 { font-size: 1.15rem; margin-top: 1.75rem; } h3 { font-size: 1rem; }
+table { border-collapse: collapse; margin: .5rem 0 1rem; }
+th, td { text-align: left; padding: .3rem .6rem; border-bottom: 1px solid var(--line); vertical-align: top; }
+td.n { text-align: right; font-variant-numeric: tabular-nums; }
+pre { white-space: pre-wrap; word-break: break-word; font: 14px/1.45 ui-monospace, Consolas, monospace; }
+pre.draft { border: 1px solid var(--line); padding: .75rem; border-radius: 6px; }
+pre.notes { color: var(--muted); }
+.message { border-left: 3px solid var(--line); padding-left: .75rem; margin: .75rem 0; }
+.meta, .muted { color: var(--muted); }
+.badge { border: 1px solid var(--line); border-radius: 999px; padding: 0 .5rem; font-size: .8rem; }
+.badge.used { border-color: var(--accent); }
+.flag { color: #b45309; font-weight: 600; font-size: .85rem; }
+.note { padding: .5rem .75rem; border: 1px solid var(--accent); border-radius: 6px; }
+.warn { padding: .5rem .75rem; border: 2px solid #b45309; border-radius: 6px; font-weight: 600; }
+.ok { color: #15803d; } .error { color: #b91c1c; font-weight: 600; }
+.actions, .rate { display: flex; gap: .5rem; align-items: center; flex-wrap: wrap; margin: .75rem 0; }
+form { display: inline; margin: 0; }
+button { font: inherit; padding: .3rem .8rem; border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+button.chosen { border-color: var(--accent); font-weight: 700; }
+button.link { border: 0; padding: 0; background: none; color: var(--accent); text-decoration: underline; }
+.hits li { margin: .5rem 0; } .snippet { color: var(--muted); }
+.cols { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+fieldset { border: 1px solid var(--line); border-radius: 6px; } fieldset label { margin-right: .75rem; }
+form.pair { display: block; } form.pair > button { margin-top: 1rem; }

@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Health{% endblock %}
+{% macro counts(d) %}{% for k, v in d|dictsort %}{{ k }} {{ v }}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}{% endmacro %}
+{% block content %}
+{% set h = s.health %}
+<h1>Health</h1>
+{% if h.llm_server_ok %}
+<p class="ok">llama-server is up ({{ h.llm_server_url }}).</p>
+{% else %}
+<p class="error">llama-server is down or still loading ({{ h.llm_server_url }}/health did not answer 200).
+Triage, check-off, research and drafts wait, and their queues below drain once it is back.</p>
+{% endif %}
+
+<h2>Sync</h2>
+<table>
+  <tr><th>Folder</th><th>Last sync (UTC)</th></tr>
+  {% for f in h.sync %}<tr><td>{{ f.folder }}</td><td>{{ f.last_sync_at or "never" }}</td></tr>
+  {% else %}<tr><td colspan="2">Never synced.</td></tr>{% endfor %}
+</table>
+
+<h2>Queues</h2>
+<table>
+  {% for k, v in h.queues.items() %}<tr><td>{{ k }}</td><td class="n">{{ v }}</td></tr>{% endfor %}
+</table>
+
+<h2>Counts</h2>
+<table>
+  <tr><td>Triage</td><td>{{ counts(h.triage) }}</td></tr>
+  <tr><td>Check-off</td><td>{{ counts(h.resolve) }}</td></tr>
+  <tr><td>Research</td><td>{{ counts(h.research) }}</td></tr>
+  <tr><td>Tasks</td><td>{{ counts(h.tasks) }}</td></tr>
+  <tr><td>Drafts</td><td>{{ counts(h.drafts) }}</td></tr>
+</table>
+
+<h2>Model-call errors, last 24 hours ({{ h.failed_calls_24h }})</h2>
+{% if h.errors_24h %}
+<table>
+  <tr><th>Stage</th><th>Error</th><th>Count</th></tr>
+  {% for e in h.errors_24h %}<tr><td>{{ e.stage }}</td><td>{{ e.error }}</td><td class="n">{{ e.count }}</td></tr>{% endfor %}
+</table>
+{% else %}<p>None.</p>{% endif %}
+<p class="muted">Generated {{ s.generated_at }}. The same numbers as JSON: <a href="/api/summary">/api/summary</a>.</p>
+{% endblock %}

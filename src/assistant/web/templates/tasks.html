@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Tasks{% endblock %}
+{% block content %}
+<h1>{% if include_closed %}All tasks{% else %}Open tasks{% endif %}</h1>
+<p class="muted">
+  {% if include_closed %}<a href="/tasks">Show open tasks only</a>
+  {% else %}<a href="/tasks?all=1">Show done and dismissed too</a>{% endif %}
+</p>
+{% if not days %}
+<p>{% if include_closed %}No tasks.{% else %}No open tasks.{% endif %}</p>
+{% endif %}
+{% for day, rows in days.items() %}
+<h2>{{ day }}</h2>
+<table class="tasks">
+  <thead><tr><th>#</th><th>Task</th><th>From</th><th>Subject</th><th>Age</th><th>Status</th><th>Draft</th></tr></thead>
+  <tbody>
+  {% for row in rows %}
+  <tr>
+    <td><a href="/tasks/{{ row.task.id }}">{{ row.task.id }}</a></td>
+    <td><a href="/tasks/{{ row.task.id }}">{{ row.task.title }}</a>{% if row.task.due_date %} <span class="muted">due {{ row.task.due_date }}</span>{% endif %}</td>
+    <td>{{ row.task.requester or "-" }}</td>
+    <td>{{ row.subject or "(no subject)" }}</td>
+    <td>{{ row.age }}</td>
+    <td>{{ row.task.status }}{% if row.stale %} <span class="flag">stale</span>{% endif %}</td>
+    <td>{{ row.draft }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+{% endfor %}
+{% endblock %}

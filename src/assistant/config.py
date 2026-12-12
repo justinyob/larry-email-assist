@@ -125,6 +125,9 @@ class Settings(BaseSettings):
     # next sign-in ask for consent to its permission, which may need your admin.
     research_sources: Annotated[list[ResearchSource], NoDecode] = Field(default_factory=list)
 
+    # Review page (Phase 5a), `assistant web`. Always on 127.0.0.1; only the port is set here.
+    web_port: int = Field(default=8765, ge=1024, le=65535)
+
     # Other addresses that are you (comma-separated), in addition to user_email and /me.
     user_aliases: Annotated[list[str], NoDecode] = Field(default_factory=list)
     # JSON list of regexes for senders that never need action.

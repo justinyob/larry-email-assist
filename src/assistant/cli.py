@@ -15,6 +15,7 @@ from typing import Annotated, Literal
 import httpx
 import typer
 
+from assistant import actions, taskview
 from assistant.config import (
     ConfigError,
     Settings,
@@ -24,7 +25,6 @@ from assistant.config import (
 )
 from assistant.db.store import (
     ACTIVE_TASK_STATUSES,
-    Draft,
     Store,
     TaskNotFound,
     TaskStateError,
@@ -544,15 +544,6 @@ def run(
         store.close()
 
 
-def _age(received_at: datetime, now: datetime) -> str:
-    minutes = max(0, int((now - received_at).total_seconds() // 60))
-    if minutes < 60:
-        return f"{minutes}m"
-    if minutes < 48 * 60:
-        return f"{minutes // 60}h"
-    return f"{minutes // (60 * 24)}d"
-
-
 @app.command()
 def tasks(
     include_closed: Annotated[
@@ -583,7 +574,7 @@ def tasks(
         if t.status in ACTIVE_TASK_STATUSES and now - item.received_at >= stale_after:
             flags += " [stale]"
         due = f"  due {t.due_date}" if t.due_date else ""
-        typer.echo(f"#{t.id:<5}{_age(item.received_at, now):>5}  {t.title}{flags}{due}")
+        typer.echo(f"#{t.id:<5}{taskview.age(item.received_at, now):>5}  {t.title}{flags}{due}")
         typer.echo(f"       from: {t.requester or '-'}")
         typer.echo(f"       re:   {item.subject or '(no subject)'}")
         if t.resolution_note:
@@ -594,7 +585,7 @@ def tasks(
                 f"send it, or delete it and run `assistant redraft {t.id}`"
             )
         elif t.id in drafts:
-            typer.echo(f"       draft: {_draft_state(drafts[t.id], t.id)}")
+            typer.echo(f"       draft: {taskview.draft_state(drafts[t.id], t.id)}")
         if item.web_link:
             typer.echo(f"       {item.web_link}")
     failed_drafts = {
@@ -633,30 +624,7 @@ def tasks(
         typer.echo(f"{counts['pending']} message(s) waiting for triage.")
 
 
-def _draft_state(draft: Draft, task_id: int) -> str:
-    """One line on a task's latest draft, for `assistant tasks`."""
-    questions = len(draft.open_questions)
-    asks = f"; {questions} open question(s)" if questions else ""
-    if draft.status == "failed":
-        return f"#{draft.id} failed ({draft.note or 'unknown error'})"
-    if draft.status == "sent":
-        return f"#{draft.id} sent"
-    if draft.status == "abandoned":
-        if draft.note == "deleted in Outlook":
-            return f"#{draft.id} deleted in Outlook; `assistant redraft {task_id}` for a new one"
-        return f"#{draft.id} not used"
-    if draft.user_edited:
-        return f"#{draft.id} in Outlook, edited by you (no longer updated){asks}"
-    if draft.note:
-        return f"#{draft.id} not refreshed ({draft.note}){asks}"
-    if draft.status == "creating":
-        return f"#{draft.id} being written to Outlook{asks}"
-    where = "in Outlook" if draft.in_outlook else "local only"
-    stale = ", refresh pending" if draft.status == "stale" else ""
-    return f"#{draft.id} {where}{stale}{asks}"
-
-
-def _close(task_ids: list[int], status: Literal["done", "dismissed"], note: str) -> None:
+def _close(task_ids: list[int], status: Literal["done", "dismissed"]) -> None:
     """Close each task; report the ones that can't be closed and exit 1 if there were any."""
     settings = _settings()
     store = Store.open(settings.db_path)
@@ -664,7 +632,7 @@ def _close(task_ids: list[int], status: Literal["done", "dismissed"], note: str)
     try:
         for task_id in task_ids:
             try:
-                task = store.close_task(task_id, status, note)
+                task = actions.close(store, task_id, status)
             except (TaskNotFound, TaskStateError) as exc:
                 failed += 1
                 message = f"No task #{task_id}." if isinstance(exc, TaskNotFound) else str(exc)
@@ -690,7 +658,7 @@ class TaskKindChoice(StrEnum):
 @app.command()
 def done(task_ids: TaskIds) -> None:
     """Mark one or more tasks done by hand."""
-    _close(task_ids, "done", "closed by hand")
+    _close(task_ids, "done")
 
 
 @app.command()
@@ -729,7 +697,7 @@ def dismiss(
         if not task_ids:
             typer.secho("Give one or more task numbers, or --before DATE.", fg="red", err=True)
             raise typer.Exit(2)
-        _close(task_ids, "dismissed", "dismissed by hand")
+        _close(task_ids, "dismissed")
         return
 
     day = before.date().isoformat()
@@ -770,7 +738,7 @@ def redraft(task_id: TaskId) -> None:
     settings = _settings()
     store = Store.open(settings.db_path)
     try:
-        task, live = store.request_redraft(task_id)
+        task, live = actions.redraft(store, task_id)
     except (TaskNotFound, TaskStateError) as exc:
         message = f"No task #{task_id}." if isinstance(exc, TaskNotFound) else str(exc)
         typer.secho(message, fg="red", err=True)
@@ -812,27 +780,52 @@ def reopen(
     settings = _settings()
     store = Store.open(settings.db_path)
     try:
-        task, resolution = store.reopen_task(task_id)
+        done = actions.reopen(store, settings.evalset_dir, task_id, verdict.value)
     except (TaskNotFound, TaskStateError) as exc:
         message = f"No task #{task_id}." if isinstance(exc, TaskNotFound) else str(exc)
         typer.secho(message, fg="red", err=True)
         raise typer.Exit(1) from exc
     finally:
         store.close()
-    typer.echo(f"#{task.id} reopened: {task.title}")
-    if resolution is not None:
-        path = resolve_labels_path(settings.evalset_dir)
-        append_resolve_label(
-            path,
-            resolve_label_for(
-                task,
-                resolution.message_id,
-                verdict.value,  # type: ignore[arg-type]  # partial | no
-                shown_prediction=resolution.verdict,
-                source="reopen",
-            ),
-        )
-        typer.echo(f"Logged for the resolve eval as {verdict.value} (was {resolution.verdict}).")
+    typer.echo(f"#{done.task.id} reopened: {done.task.title}")
+    if done.logged is not None:
+        typer.echo(f"Logged for the resolve eval as {done.logged} (was {done.was}).")
+
+
+# -- review page (Phase 5a) ------------------------------------------------------------------
+
+WEB_HOST = "127.0.0.1"  # never another address: the page shows mail
+
+
+@app.command()
+def web(
+    port: Annotated[
+        int | None,
+        typer.Option(min=1024, max=65535, help="Port on 127.0.0.1 (default ASSISTANT_WEB_PORT)."),
+    ] = None,
+) -> None:
+    """Serve the review page on http://127.0.0.1:<port> until Ctrl+C.
+
+    Tasks with their threads, drafts and sources; done, dismiss, reopen and redraft; one-click
+    draft ratings and research comparisons; health and eval pages. It listens on 127.0.0.1
+    only, refuses other host names and cross-site posts, and runs alongside `assistant run`.
+    """
+    import uvicorn
+
+    from assistant.web.app import create_app
+
+    settings = _settings()
+    chosen = port or settings.web_port
+    Store.open(settings.db_path).close()  # apply any schema migration before serving
+    typer.echo(f"Review page: http://{WEB_HOST}:{chosen}/  (Ctrl+C to stop)")
+    uvicorn.run(
+        create_app(settings, port=chosen),
+        host=WEB_HOST,
+        port=chosen,
+        proxy_headers=False,
+        server_header=False,
+        log_level="warning",
+    )
 
 
 # -- eval ------------------------------------------------------------------------------------

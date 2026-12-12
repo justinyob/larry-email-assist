@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Eval{% endblock %}
+{% macro groups(rows, headline) %}
+<table>
+  <tr><th></th>{% if rows %}{% for k in rows[0].counts %}<th>{{ k }}</th>{% endfor %}{% endif %}<th>{{ headline }}</th></tr>
+  {% for r in rows %}
+  <tr><td>{{ r.key }}</td>{% for v in r.counts.values() %}<td class="n">{{ v }}</td>{% endfor %}<td class="n">{{ r.value|num }}</td></tr>
+  {% else %}<tr><td>none yet</td></tr>{% endfor %}
+</table>
+{% endmacro %}
+{% block content %}
+{% set e = s.eval %}
+<h1>Eval</h1>
+
+<h2>Targets</h2>
+<table class="targets">
+  <tr><th>Stage</th><th>Metric</th><th>Target</th><th>Value</th><th>Cases</th><th>Result</th><th>From</th></tr>
+  {% for t in e.targets %}
+  <tr>
+    <td>{{ t.stage }}</td><td>{{ t.metric }}</td><td>{{ t.target }}</td>
+    <td class="n">{{ t.value|num(".3f") }}</td><td class="n">{{ t.cases }}</td>
+    <td>{% if t.passed is none %}<span class="muted">not measured</span>{% elif t.passed %}<span class="ok">pass</span>{% else %}<span class="error">fail</span>{% endif %}</td>
+    <td class="muted">{{ t.source }}</td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h2>Draft quality: your ratings</h2>
+{% set q = e.draft_quality %}
+<p>{{ q.ratings }} rated; {{ q.good_share|pct }} rated 4 or 5 (target 60%); mean {{ q.mean_score|num }}.
+Scores: {% for k, v in q.scores.items() %}{{ k }}: {{ v }}{% if not loop.last %}, {% endif %}{% endfor %}.</p>
+<h3>By week</h3>{{ groups(q.by_week, "share 4 or 5") }}
+<h3>By model and prompt</h3>{{ groups(q.by_model, "share 4 or 5") }}
+
+<h2>Draft quality: what happened to sent drafts</h2>
+{% set d = e.sent_drafts %}
+<p>{{ d.total }} drafts ended by a sent reply. Sent as is: 90% or more of the draft's words survived;
+lightly edited: 50 to 90%; rewritten: under 50%; not used: the reply closed the task without the draft.</p>
+<table>
+  <tr>{% for b in buckets %}<th>{{ b }}</th>{% endfor %}</tr>
+  <tr>{% for b in buckets %}<td class="n">{{ d.buckets[b] }}</td>{% endfor %}</tr>
+</table>
+<h3>By week</h3>{{ groups(d.by_week, "share sent as is") }}
+<h3>By model and prompt</h3>{{ groups(d.by_model, "share sent as is") }}
+
+<h2>Research: with versus without</h2>
+{% set r = e.research %}
+<p>{{ r.pairs_generated }} pairs made, {{ r.pairs_rated }} rated, {{ r.pairs_unrated }} waiting.
+Mean score with research {{ r.mean_with|num }}, without {{ r.mean_without|num }};
+rated 4 or 5: {{ r.good_with|pct }} with, {{ r.good_without|pct }} without.
+Research better {{ r.wins }}, same {{ r.ties }}, worse {{ r.losses }}.
+{% if r.pairs_unrated %}<a href="/eval/research">Rate a pair</a>.{% endif %}</p>
+<h3>By week</h3>{{ groups(r.by_week, "mean difference") }}
+<h3>By model and prompt</h3>{{ groups(r.by_model, "mean difference") }}
+
+<h2>Signals from normal use</h2>
+{% set g = e.signals %}
+<p>{{ g.tasks_created }} tasks made; {{ g.dismissed_by_hand }} dismissed by hand (each one a task that should not
+have been made); {{ g.dismissed_in_bulk }} dismissed in bulk (clean-up, not counted);
+{{ g.reopened_after_checkoff }} reopened after check-off closed them (resolver errors).
+Research sources: {{ g.hits }} found, {{ g.hits_cited }} cited in drafts, {{ g.hits_clicked }} opened from this page.</p>
+<h3>By week</h3>{{ groups(g.by_week, "share dismissed") }}
+<h3>Dismissals by extraction model and prompt</h3>{{ groups(g.dismissals_by_model, "share dismissed") }}
+<h3>Reopens by resolver model and prompt</h3>{{ groups(g.reopens_by_model, "") }}
+
+<h2>Eval runs</h2>
+<table>
+  <tr><th>Date</th><th>Stage</th><th>Model</th><th>Prompt</th><th>Cases</th><th>Recall</th><th>Precision</th><th>Accuracy</th><th>Passed</th></tr>
+  {% for run in e.eval_runs %}
+  <tr><td>{{ run.started_at[:10] }}</td><td>{{ run.stage }}</td><td>{{ run.model }}</td><td>{{ run.prompt }}</td>
+    <td class="n">{{ run.cases }}</td><td class="n">{{ run.metrics.get("recall")|num(".3f") }}</td>
+    <td class="n">{{ run.metrics.get("precision")|num(".3f") }}</td><td class="n">{{ run.metrics.get("accuracy")|num(".3f") }}</td>
+    <td>{{ "-" if run.passed is none else ("yes" if run.passed else "no") }}</td></tr>
+  {% else %}<tr><td colspan="9">No `assistant eval run` results yet.</td></tr>{% endfor %}
+</table>
+<p class="muted">Generated {{ s.generated_at }}. The same numbers as JSON: <a href="/api/summary">/api/summary</a>.</p>
+{% endblock %}

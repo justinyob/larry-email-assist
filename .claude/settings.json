@@ -38,7 +38,15 @@
       "Bash(uv run assistant eval research --seed:*)",
       "Bash(assistant eval research)",
       "Bash(assistant eval research --count:*)",
-      "Bash(assistant eval research --seed:*)"
+      "Bash(assistant eval research --seed:*)",
+      "Bash(uv run assistant web:*)",
+      "Bash(assistant web:*)",
+      "Bash(curl http://127.0.0.1:8765/tasks:*)",
+      "Bash(curl -s http://127.0.0.1:8765/tasks:*)",
+      "Bash(curl http://localhost:8765/tasks:*)",
+      "Bash(curl -s http://localhost:8765/tasks:*)",
+      "Bash(curl http://127.0.0.1:8765/eval/research:*)",
+      "Bash(curl -s http://127.0.0.1:8765/eval/research:*)"
     ]
   }
 }

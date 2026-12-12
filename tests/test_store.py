@@ -83,8 +83,18 @@ CREATE TABLE research_hits (
 """
 
 
+def downgrade_to_v5(conn: sqlite3.Connection) -> None:
+    """Undo the v6 changes: closed_via, closed_at, sent_overlap and clicked_at."""
+    conn.executescript(
+        "ALTER TABLE tasks DROP COLUMN closed_via; ALTER TABLE tasks DROP COLUMN closed_at;"
+        "ALTER TABLE drafts DROP COLUMN sent_overlap;"
+        "ALTER TABLE research_hits DROP COLUMN clicked_at; PRAGMA user_version = 5;"
+    )
+
+
 def downgrade_to_v4(conn: sqlite3.Connection) -> None:
     """Undo the v5 changes: research_status and the research_hits additions."""
+    downgrade_to_v5(conn)
     conn.executescript(
         "DROP TABLE research_hits;"
         + V4_RESEARCH_HITS
@@ -214,7 +224,7 @@ def test_version_4_database_gains_research_columns_and_keeps_rows(tmp_path: Path
     store.close()
 
     store = Store.open(path)
-    assert schema_version(store.conn) == SCHEMA_VERSION == 5
+    assert schema_version(store.conn) == SCHEMA_VERSION
     assert store.get_task(task.id) == task
     assert store.research_status(task.id) is None
     assert {"author", "hit_date", "query_text", "body_text"} <= columns(store.conn, "research_hits")
@@ -223,6 +233,56 @@ def test_version_4_database_gains_research_columns_and_keeps_rows(tmp_path: Path
     assert not store.commit_research(task.id, "done", [hit])  # replay is a no-op
     (stored,) = store.research_hits([task.id])
     assert (stored.snippet, stored.rank, stored.used) == ("Budget is 40k", 1, False)
+    store.close()
+
+
+def test_version_5_database_gains_eval_columns_and_backfills_closed_via(tmp_path: Path) -> None:
+    """A Phase 4 database (as on the work machine) gains the v6 columns. Closed tasks are
+    marked by how they closed: by a reply, by `dismiss --before` (bulk) or by hand."""
+    from assistant.db.store import NewTask
+    from tests.builders import mail, store_mail
+
+    path = tmp_path / "v5.db"
+    store = Store.open(path)
+    row = store_mail(store, mail(subject="Keep me", conversation_id="conv-V"))
+    store.commit_triage(
+        row.id,
+        status="done",
+        category="needs_reply",
+        triage_json={},
+        tasks=[NewTask(t, "", "reply", "", None, None) for t in "ABCD"],
+    )
+    a, b, c, d = store.tasks_in_conversation("conv-V")
+    downgrade_to_v5(store.conn)
+    store.conn.execute(
+        "UPDATE tasks SET status = 'done', resolved_by_message_id = ? WHERE id = ?",
+        (row.id, a.id),
+    )
+    store.conn.execute(
+        "UPDATE tasks SET status = 'dismissed', resolution_note = "
+        "'dismissed in bulk: mail before 2026-12-12' WHERE id = ?",
+        (b.id,),
+    )
+    store.conn.execute(
+        "UPDATE tasks SET status = 'dismissed', resolution_note = 'dismissed by hand' WHERE id = ?",
+        (c.id,),
+    )
+    store.close()
+
+    store = Store.open(path)
+    assert schema_version(store.conn) == SCHEMA_VERSION == 6
+    assert "sent_overlap" in columns(store.conn, "drafts")
+    assert "clicked_at" in columns(store.conn, "research_hits")
+    got = {
+        r["id"]: (r["closed_via"], r["closed_at"] is not None)
+        for r in store.conn.execute("SELECT id, closed_via, closed_at FROM tasks")
+    }
+    assert got == {
+        a.id: ("reply", True),
+        b.id: ("bulk", True),
+        c.id: ("hand", True),
+        d.id: (None, False),
+    }
     store.close()
 
 

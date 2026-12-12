@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}Task {{ task.id }}{% endblock %}
+{% macro message(m) %}
+<div class="message">
+  <div class="meta">
+    {{ "You" if m.direction == "out" else (m.sender.display() if m.sender else "-") }}
+    &middot; {{ m.received_at.astimezone().strftime("%Y-%m-%d %H:%M") }}
+    &middot; {{ m.subject or "(no subject)" }}
+  </div>
+  <pre>{{ m.text_for_model }}</pre>
+</div>
+{% endmacro %}
+{% block content %}
+<h1>#{{ task.id }} {{ task.title }}</h1>
+<p>
+  <span class="badge">{{ task.status }}</span>
+  <span class="badge">{{ task.kind }}</span>
+  from {{ task.requester or "-" }}{% if task.due_date %}, due {{ task.due_date }}{% endif %}
+  {% if source and safe_link(source.web_link) %}
+  &middot; <a href="{{ safe_link(source.web_link) }}" target="_blank" rel="noopener noreferrer">Open in Outlook</a>
+  {% endif %}
+</p>
+{% if task.question_text %}<p><strong>Question:</strong> {{ task.question_text }}</p>{% endif %}
+{% if task.detail %}<p><strong>Detail:</strong> {{ task.detail }}</p>{% endif %}
+{% if task.resolution_note %}<pre class="notes">{{ task.resolution_note }}</pre>{% endif %}
+
+<section class="actions">
+  {% if active %}
+  <form method="post" action="/tasks/{{ task.id }}/done"><input type="hidden" name="token" value="{{ token }}"><button>Done</button></form>
+  <form method="post" action="/tasks/{{ task.id }}/dismiss"><input type="hidden" name="token" value="{{ token }}"><button>Dismiss (not a real task)</button></form>
+  {% if reply_kind %}
+  <form method="post" action="/tasks/{{ task.id }}/redraft"><input type="hidden" name="token" value="{{ token }}"><button>Redraft</button></form>
+  {% endif %}
+  {% else %}
+  <form method="post" action="/tasks/{{ task.id }}/reopen">
+    <input type="hidden" name="token" value="{{ token }}">
+    {% if task.closed_via == "reply" %}
+    <label>The reply that closed it
+      <select name="verdict">
+        <option value="partial">answered part of it</option>
+        <option value="no">did not answer it</option>
+      </select>
+    </label>
+    {% endif %}
+    <button>Reopen</button>
+  </form>
+  {% endif %}
+</section>
+
+<h2>Draft</h2>
+{% if draft %}
+<p class="muted">{{ draft_line }}</p>
+{% if warn_external %}
+<p class="warn">This draft goes to people outside your organisation and uses research results.
+Check that it shares nothing it should not.</p>
+{% endif %}
+{% if recipients %}
+<p class="muted">To (reply all):
+  {% for r in recipients %}{{ r.label }}{% if r.external %} <span class="flag">external</span>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}
+</p>
+{% endif %}
+<pre class="draft">{{ draft.body_text }}</pre>
+{% if draft.open_questions %}
+<h3>Open questions</h3>
+<ul>{% for q in draft.open_questions %}<li>{{ q }}</li>{% endfor %}</ul>
+{% endif %}
+{% if rateable %}
+<div class="rate">
+  <span>Rate this draft:</span>
+  {% for s in scores %}
+  <form method="post" action="/drafts/{{ draft.id }}/rate">
+    <input type="hidden" name="token" value="{{ token }}">
+    <input type="hidden" name="sha" value="{{ draft_sha }}">
+    <input type="hidden" name="task_id" value="{{ task.id }}">
+    <input type="hidden" name="score" value="{{ s }}">
+    <button class="{{ 'chosen' if rating == s else '' }}">{{ s }}</button>
+  </form>
+  {% endfor %}
+  <span class="muted">1 poor &hellip; 5 send as is (after filling placeholders){% if rating %}; you rated it {{ rating }}{% endif %}</span>
+</div>
+{% endif %}
+{% else %}
+<p class="muted">No draft{% if not reply_kind %} (action task){% endif %}.</p>
+{% endif %}
+
+{% if pair %}
+<p class="note"><a href="/eval/research/{{ pair.pair_id }}">Compare two drafts for this thread</a> (helps measure whether research makes drafts better).</p>
+{% endif %}
+
+{% if hits %}
+<h2>Sources</h2>
+<ol class="hits">
+  {% for h in hits %}
+  <li>
+    {% if safe_link(h.web_url) %}
+    <form method="post" action="/tasks/{{ task.id }}/sources/{{ h.id }}" target="_blank" rel="noopener noreferrer">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button class="link">{{ h.title or "(untitled)" }}</button>
+    </form>
+    {% else %}{{ h.title or "(untitled)" }}{% endif %}
+    <span class="badge">{{ h.source_type }}</span>
+    {% if h.used %}<span class="badge used">cited in the draft</span>{% endif %}
+    <span class="muted">{{ h.author }} {{ h.hit_date }}</span>
+    <div class="snippet">{{ h.snippet }}</div>
+  </li>
+  {% endfor %}
+</ol>
+{% endif %}
+
+<h2>Thread</h2>
+{% for m in thread %}{{ message(m) }}{% endfor %}
+{% endblock %}
