@@ -9,33 +9,25 @@ anything still relevant is in PLAN.md.
 
 - Phases 0, 1 and 2 are closed in PLAN.md. Phase 2's resolver-accuracy item is optional and
   deferred by the user's decision (2026-12-12).
-- Phase 3 (reply drafts) is merged and running with `ASSISTANT_DRAFTS_TO_OUTLOOK=true`. Its five
-  Done-when boxes are still unticked; they get ticked together in one PR, with how each was
-  verified:
-
-| Item | Status | Evidence |
-|---|---|---|
-| Draft in Outlook, threaded, quote intact | Met | 39 drafts written 2026-12-06; checked in Outlook: threaded, quote intact, the user not among recipients |
-| No send path; allow-list test passes | Met | Fixture tests |
-| A follow-up refreshes the draft without a second one | **Owed** | None yet (see below) |
-| Sending the draft closes the task through Phase 2 | **Owed** | None yet (see below) |
-| Draft quality meets the target | Met | `eval rate --summary`: 27 ratings, 0.704 rated 4-5 (target 0.60), mean 3.85; scores 1:6 2:1 3:1 4:2 5:17; Qwen3.5-9B Q4_K_M, draft.v2 |
-
-- `llm-check --stage draft --stage extract`: 20/20 each, first attempt (median 2.2 s and 3.1 s).
+- Phase 3 (reply drafts) is closed in PLAN.md (2026-12-12), with how each Done-when item was
+  verified. The follow-up refresh item rests on fixture tests by the user's decision: there was
+  no colleague to send a test follow-up.
+- On Windows: `uv run pytest` (412 passed), `uv run ruff check` and `uv run ruff format --check`
+  pass. `whoami` shows the mailbox owner. `llm-check`: 20/20 on every stage, first attempt.
 - Production model: Qwen3.5-9B Q4_K_M, `{"enable_thinking": false}`.
 
-## Open investigation: no refresh and no send observed
+## What the 2026-12-12 catch-up showed
 
-`assistant run` was not polling between 2026-12-06 and 2026-12-12. A counts query after that
-showed: drafts 15 abandoned, 40 created; 0 refreshed after a follow-up; 0 flagged edited; 0
-threads with two live drafts; 0 tasks closed by a sent draft. Not yet known whether the
-catch-up cycle (`run --once --push-limit 0`) ran first, whether any follow-up arrived in a
-drafted thread, or whether the user sent any draft. A diagnostic query was drafted for this
-(last sync per folder, abandoned drafts by note, live Outlook drafts with or without an active
-task, follow-ups by triage status, sent mail in drafted threads, sent messages whose id is a
-draft's id). Rebuild it under the CLAUDE.md rules. If simply nothing happened, the quickest
-evidence is a deliberate test: a colleague replies in a drafted thread (expect `1 refreshed`),
-and the user sends one draft (expect `check-off: ... 1 closed`).
+`assistant run` had synced but not processed mail since 2026-12-06: the follow-ups and sent
+replies were queued, not missed. `run --once --push-limit 0` then reported: 208 triaged by
+model, 123 tasks; check-off 26 sent replies, 11 closed, 10 partial; drafts 31 new, 0 refreshed,
+6 edited by you.
+
+- The six drafts with a follow-up had all been edited by the user, so they were correctly
+  flagged and left alone (no refresh, no second draft). `assistant redraft` asks for new ones.
+- Two drafts sent as-is were matched by their Outlook id and marked sent; one closed its task.
+- **The 31 new drafts wait in `creating` without an Outlook id.** The next `run` without
+  `--push-limit` writes all 31 into Outlook. Use a small `--push-limit` to let them in slowly.
 
 Risks still to watch in live use:
 
@@ -65,9 +57,8 @@ Risks still to watch in live use:
   work done.
 - The user prefers a recommendation over a list of options, and plain wording.
 
-## First steps on the production machine
+## Next
 
-1. `uv run pytest` and `uv run ruff check`. The suite has only run on Linux so far; known
-   Windows issues were fixed, but expect to fix any others first.
-2. `uv run assistant whoami` must print the mailbox owner.
-3. Pick up the open investigation above.
+1. Decide how the 31 queued drafts reach Outlook (see above).
+2. Fold what is still relevant here into PLAN.md and delete this file, as planned.
+3. Phase 4 only when the user asks.
