@@ -546,7 +546,8 @@ drafted yet are researched; existing drafts are not redone.
 ### 11c. Chats and files (needs IT)
 
 Ask IT to add two **Delegated** Microsoft Graph permissions to the app and grant admin consent:
-`Chat.Read` and `Files.Read.All`. Then:
+`Chat.Read`, `ChannelMessage.Read.All` and `Files.Read.All`. Chat search needs both chat
+permissions: with `Chat.Read` alone Graph refuses it with `HTTP 403`. Then:
 
 ```
 ASSISTANT_RESEARCH_SOURCES=message,chat,file
@@ -581,7 +582,7 @@ If a source is not consented, its searches fail with `HTTP 403`: the `run` line 
 | `tasks` warns that messages failed triage | The model returned invalid JSON twice for them. Run `uv run assistant run --once --retry-errors`. |
 | `tasks` warns that sent replies failed check-off | Same cause, for the resolver. `uv run assistant run --once --retry-errors` re-queues them too; pairs already judged are not repeated. |
 | `reopen` says the task is already open | Only done or dismissed tasks can be reopened. |
-| `search(es) refused (chat: HTTP 403)` or `(file: HTTP 403)` in the `run` line | `Chat.Read` or `Files.Read.All` is not consented (step 11c). Remove that source from `ASSISTANT_RESEARCH_SOURCES` until it is. |
+| `search(es) refused (chat: HTTP 403)` or `(file: HTTP 403)` in the `run` line | A permission is not consented (step 11c): for chat, `Chat.Read` and `ChannelMessage.Read.All`; for files, `Files.Read.All`. Remove that source from `ASSISTANT_RESEARCH_SOURCES` until it is. |
 | `HTTP 403` on `createReplyAll` (in `tasks`, `draft: #N failed`) | `Mail.ReadWrite` is not consented. Run `uv run assistant whoami`, approve, then `uv run assistant run --once --retry-errors`. |
 | `tasks` warns that drafts failed | The model returned invalid JSON twice, or Outlook refused a write. `tasks` shows the reason under the task. `uv run assistant run --once --retry-errors` retries them. |
 | `tasks` says `edited by you` for a draft you didn't touch | Outlook changed the draft's version on its own. The draft is safe but no longer updated. Report it. `redraft <id>` won't overwrite it either: delete the draft, then run `redraft <id>`. |

@@ -80,7 +80,7 @@ Register a single-tenant public client app with redirect URI `http://localhost`.
 | 0 | `User.Read`, `offline_access` | Sign-in and token refresh |
 | 1 and 2 | `Mail.Read` | Delta sync of Inbox and Sent Items |
 | 3 | `Mail.ReadWrite` | Creating and updating reply drafts |
-| 4 | `Chat.Read`, `Files.Read.All` | Search across Teams chats, OneDrive and SharePoint. **Changed 2026-12-12:** no `Sites.Read.All`; `Files.Read.All` covers `driveItem` search. Mail search needs only `Mail.Read`. Each is requested only for the sources turned on in `ASSISTANT_RESEARCH_SOURCES`. |
+| 4 | `Chat.Read`, `ChannelMessage.Read.All`, `Files.Read.All` | Search across Teams chats, OneDrive and SharePoint. **Changed 2026-12-12:** chat search needs `ChannelMessage.Read.All` as well as `Chat.Read` (Graph's 403 asks for both); no `Sites.Read.All`; `Files.Read.All` covers `driveItem` search. Mail search needs only `Mail.Read`. Each is requested only for the sources turned on in `ASSISTANT_RESEARCH_SOURCES`. |
 | 5 | `Tasks.ReadWrite` | Microsoft To Do sync |
 
 Never request `Mail.Send`. Without it the token itself cannot send mail, whatever the code does.
@@ -392,7 +392,7 @@ Phase 3 writes a reply draft into the Outlook Drafts folder for each open reply 
 
 ## Phase 4: research across mail, chats and files
 
-Phase 4 grounds drafts in what your tenant already knows, using Graph search under your own permissions. It needs `Chat.Read` for chats and `Files.Read.All` for files; mail search is covered by `Mail.Read`. **Changed 2026-12-12:** research is off until `ASSISTANT_RESEARCH_SOURCES` lists sources (`message`, `chat`, `file`), and only the listed sources' permissions are requested, so mail can be searched before an admin consents to the others.
+Phase 4 grounds drafts in what your tenant already knows, using Graph search under your own permissions. It needs `Chat.Read` and `ChannelMessage.Read.All` for chats and `Files.Read.All` for files; mail search is covered by `Mail.Read`. **Changed 2026-12-12:** research is off until `ASSISTANT_RESEARCH_SOURCES` lists sources (`message`, `chat`, `file`), and only the listed sources' permissions are requested, so mail can be searched before an admin consents to the others.
 
 **Build (`graph/search.py`, `pipeline/research.py`)**
 

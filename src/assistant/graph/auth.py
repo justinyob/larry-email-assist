@@ -36,7 +36,10 @@ SCOPES: tuple[str, ...] = PHASE_3_SCOPES
 # Mail search is covered by Mail.Read. Files.Read.All is enough for driveItem search.
 RESEARCH_SCOPES: dict[str, tuple[str, ...]] = {
     "message": (),
-    "chat": ("Chat.Read",),
+    # chatMessage search needs both: Graph's 403 says "requires ... Chat.Read or
+    # Chat.ReadWrite, ChannelMessage.Read.All" (seen 2026-12-12), although the search docs
+    # list them as alternatives.
+    "chat": ("Chat.Read", "ChannelMessage.Read.All"),
     "file": ("Files.Read.All",),
 }
 
