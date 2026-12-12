@@ -602,6 +602,25 @@ def test_closing_a_task_by_hand_keeps_its_local_draft_out_of_outlook(env: Env) -
     assert env.graph.writes() == []
 
 
+def test_closing_a_task_drops_its_draft_queued_for_outlook(env: Env) -> None:
+    """With Outlook on, a new draft is queued (`creating`) until it is written. Dismissing its
+    task before then keeps it out of Outlook, unless another open task in the thread needs it."""
+    _, (t,) = request(env, (FIGURES, "reply"))
+    _, (a, b) = request(env, (FIGURES, "reply"), (RENEWAL, "reply"), conv="conv-E")
+    env.run(push_limit=0)
+    queued = {d.conversation_id: d for d in env.store._drafts("status = 'creating'")}
+    assert set(queued) == {CONV, "conv-E"}
+
+    env.store.close_task(t.id, "dismissed", "old mail")
+    env.store.close_task(a.id, "dismissed", "old mail")
+    assert env.store.get_draft_status(queued[CONV].id) == "abandoned"
+    assert env.store.get_draft_status(queued["conv-E"].id) == "creating"  # still b's draft
+
+    assert env.run().pushed == 1
+    assert len(env.graph.posts()) == 1  # only conv-E reached Outlook
+    assert b.id in queued["conv-E"].task_ids
+
+
 def test_closing_one_task_keeps_a_shared_local_draft_for_the_other(env: Env) -> None:
     _, (figures, _) = request(env, (FIGURES, "reply"), (RENEWAL, "reply"))
     env.run(outlook=False)
