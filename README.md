@@ -24,6 +24,9 @@ work machine (docs/DEPLOY.md, step 10).
   drafts, and its only writes are createReplyAll and a PATCH of a draft whose id is recorded in
   the local `drafts` table. Drafts stay local until you set `ASSISTANT_DRAFTS_TO_OUTLOOK=true`.
   A draft you edited in Outlook is never overwritten, and nothing is ever sent.
+- Phase 4 (research) only reads: `POST /search/query` and a GET of a mail search hit. It is off
+  until `ASSISTANT_RESEARCH_SOURCES` lists sources; `chat` adds `Chat.Read` and `file` adds
+  `Files.Read.All`. Search hits are untrusted data, delimited like mail.
 
 ## Setup
 

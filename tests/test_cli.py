@@ -129,7 +129,9 @@ def test_whoami_prints_name_and_address(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(Authenticator, "token", lambda self, **kw: "synthetic-token")
     monkeypatch.setattr(Authenticator, "token_silent", lambda self: "synthetic-token")
     monkeypatch.setattr(
-        Authenticator, "__init__", lambda self, tenant_id, client_id, token_cache=None: None
+        Authenticator,
+        "__init__",
+        lambda self, tenant_id, client_id, token_cache=None, scopes=(): None,
     )
     respx.get("https://graph.microsoft.com/v1.0/me").mock(
         return_value=httpx.Response(200, json=load_fixture("graph_me.json"))

@@ -510,6 +510,49 @@ Leave `assistant run` polling, then check these as they happen:
 Paste back the `run` lines (counts only) and say what you saw in Outlook. The Phase 3 boxes in
 PLAN.md are ticked from those results and from `eval rate --summary`.
 
+## 11. Phase 4: research across mail, chats and files
+
+Research searches your own mail, Teams chats and files for each new reply task before it is
+drafted, and gives the model what it finds. It is off until you list sources in `.env`. Mail
+search needs no new permission (`Mail.Read` covers it), so start with mail only.
+
+### 11a. Update and check the planner
+
+```powershell
+git checkout main
+git pull
+uv sync
+uv run assistant llm-check --stage plan_research --stage draft
+```
+
+Both stages must pass. The database upgrades itself (schema version 4 to 5: tasks gain
+`research_status`, `research_hits` gains columns) the first time any command opens it.
+
+### 11b. Mail only
+
+In `.env`:
+
+```
+ASSISTANT_RESEARCH_SOURCES=message
+```
+
+Then `uv run assistant run --once --push-limit 1`. The `run` line gains, for example,
+`research: 3 task(s), 1 without lookup, 4 search(es), 12 hit(s)`. Only tasks that are not
+drafted yet are researched; existing drafts are not redone.
+
+### 11c. Chats and files (needs IT)
+
+Ask IT to add two **Delegated** Microsoft Graph permissions to the app and grant admin consent:
+`Chat.Read` and `Files.Read.All`. Then:
+
+```
+ASSISTANT_RESEARCH_SOURCES=message,chat,file
+```
+
+and run `uv run assistant whoami` once: it asks you to sign in again for the new permissions.
+If a source is not consented, its searches fail with `HTTP 403`: the `run` line shows
+`1 search(es) refused (chat: HTTP 403)` and the other sources still work.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |
@@ -535,6 +578,7 @@ PLAN.md are ticked from those results and from `eval rate --summary`.
 | `tasks` warns that messages failed triage | The model returned invalid JSON twice for them. Run `uv run assistant run --once --retry-errors`. |
 | `tasks` warns that sent replies failed check-off | Same cause, for the resolver. `uv run assistant run --once --retry-errors` re-queues them too; pairs already judged are not repeated. |
 | `reopen` says the task is already open | Only done or dismissed tasks can be reopened. |
+| `search(es) refused (chat: HTTP 403)` or `(file: HTTP 403)` in the `run` line | `Chat.Read` or `Files.Read.All` is not consented (step 11c). Remove that source from `ASSISTANT_RESEARCH_SOURCES` until it is. |
 | `HTTP 403` on `createReplyAll` (in `tasks`, `draft: #N failed`) | `Mail.ReadWrite` is not consented. Run `uv run assistant whoami`, approve, then `uv run assistant run --once --retry-errors`. |
 | `tasks` warns that drafts failed | The model returned invalid JSON twice, or Outlook refused a write. `tasks` shows the reason under the task. `uv run assistant run --once --retry-errors` retries them. |
 | `tasks` says `edited by you` for a draft you didn't touch | Outlook changed the draft's version on its own. The draft is safe but no longer updated. Report it. `redraft <id>` won't overwrite it either: delete the draft, then run `redraft <id>`. |

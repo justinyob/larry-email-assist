@@ -20,6 +20,11 @@ One draft per conversation answers every open reply task in it (kind reply or bo
    a tagged, unknown draft in the conversation created since, and only creates one if there is
    none. An untagged draft is never adopted.
 
+Research (Phase 4, only when it is on): a conversation whose draftable tasks still wait for
+research is not drafted or refreshed this cycle. The stored hits of every task a draft covers
+are passed to the model as a numbered list (deduped, about 2,500 tokens at most), and the hits
+it cites in `sources_used` are marked used.
+
 Failure handling mirrors the other stages: llama-server down pauses the model work (Outlook
 writes of drafts already generated still go ahead); invalid model output records a `failed`
 draft, or a refresh error, and waits for `run --retry-errors`. Graph errors that will not go
@@ -35,11 +40,11 @@ from datetime import datetime, timedelta
 
 import httpx
 
-from assistant.db.store import ACTIVE_TASK_STATUSES, Draft, Store, TaskRow
+from assistant.db.store import ACTIVE_TASK_STATUSES, Draft, ResearchHitRow, Store, TaskRow
 from assistant.graph.client import GraphError
 from assistant.graph.drafts import GraphDrafts, OutlookDraft, compose_body
 from assistant.llm.client import LLMCallFailed, LLMClient, LLMResult, LLMUnavailable
-from assistant.llm.schemas import DRAFT, DraftInput, DraftOutput
+from assistant.llm.schemas import DRAFT, DraftInput, DraftOutput, ResearchHitInput
 from assistant.pipeline.extract import message_input, task_input
 
 log = logging.getLogger(__name__)
@@ -50,6 +55,7 @@ STYLE_EXAMPLE_CHARS = 1500  # each style example is cut to this, to protect the 
 # A crashed createReplyAll is adopted only if the Outlook draft was created after the row went
 # to `creating`, minus this allowance for clock differences between this machine and Exchange.
 ADOPTION_SKEW = timedelta(minutes=10)
+RESEARCH_CHARS = 10_000  # about 2,500 tokens of research context (docs/PLAN.md)
 PLACEHOLDER = re.compile(r"\[CONFIRM:\s*([^\]]*?)\s*\]", re.IGNORECASE)
 
 
@@ -85,6 +91,46 @@ def enforce_placeholders(body: str, questions: list[str]) -> list[str]:
     return result
 
 
+def number_hits(
+    rows: list[ResearchHitRow], *, budget: int = RESEARCH_CHARS
+) -> tuple[list[ResearchHitInput], dict[int, list[int]]]:
+    """Number stored hits for the draft stage: deduped by source (a hit found for two tasks
+    is one entry), in task then rank order, until the text budget is spent. Mail hits with a
+    full body pass it as the snippet. Returns the inputs and each number's stored hit ids."""
+    inputs: list[ResearchHitInput] = []
+    ids: dict[int, list[int]] = {}
+    by_key: dict[tuple[str, str], int] = {}
+    spent = 0
+    for row in rows:
+        key = (row.source_type, row.source_id)
+        if key in by_key:
+            ids[by_key[key]].append(row.id)
+            continue
+        text = row.body_text or row.snippet
+        cost = len(text) + len(row.title) + len(row.author) + len(row.web_url) + 40
+        if spent + cost > budget:
+            if inputs:
+                continue  # a shorter hit later may still fit
+            text = text[: max(0, budget - cost + len(text))]
+            cost = budget
+        spent += cost
+        number = len(inputs) + 1
+        by_key[key] = number
+        ids[number] = [row.id]
+        inputs.append(
+            ResearchHitInput(
+                number=number,
+                source_type=row.source_type,
+                title=row.title,
+                snippet=text,
+                author=row.author,
+                date=row.hit_date,
+                web_url=row.web_url,
+            )
+        )
+    return inputs, ids
+
+
 def _final(exc: GraphError) -> bool:
     """A Graph error that repeating the request will not fix."""
     return 400 <= exc.status < 500 and exc.status != 429
@@ -104,8 +150,11 @@ class DraftProcessor:
         category: str = "AI draft",
         style_examples: int = 4,
         push_limit: int | None = None,
+        research: bool = False,
     ) -> None:
         self._store = store
+        # Phase 4: wait for research before drafting, and pass the hits to the model.
+        self._research = research
         self._llm = llm
         self._outlook = outlook
         self._category = category
@@ -163,21 +212,33 @@ class DraftProcessor:
             ]
         return self._styles
 
+    def _hits(self, tasks: list[TaskRow]) -> tuple[list[ResearchHitInput], dict[int, list[int]]]:
+        """The numbered hits for these tasks, and each number's stored hit ids."""
+        if not self._research:
+            return [], {}
+        return number_hits(self._store.research_hits([t.id for t in tasks[:MAX_TASKS]]))
+
+    def _waiting_for_research(self, conversation_id: str) -> bool:
+        return self._research and self._store.research_pending(conversation_id)
+
     def _generate(
         self, conversation_id: str, tasks: list[TaskRow], ref_id: str
-    ) -> tuple[LLMResult[DraftOutput], list[str]]:
-        """Run the draft stage. Raises LLMUnavailable or LLMCallFailed."""
+    ) -> tuple[LLMResult[DraftOutput], list[str], list[int]]:
+        """Run the draft stage. Returns the result, the open questions and the ids of the
+        research hits it cited. Raises LLMUnavailable or LLMCallFailed."""
+        hits, by_number = self._hits(tasks)
         payload = DraftInput(
             tasks=[task_input(t) for t in tasks[:MAX_TASKS]],
             thread=[
                 message_input(m)
                 for m in self._store.conversation_tail(conversation_id, THREAD_CONTEXT)
             ],
-            research_hits=[],  # Phase 4
+            research_hits=hits,
             style_examples=self._style_examples(),
         )
         out = self._llm.run(DRAFT, payload, ref_id=ref_id)
-        return out, enforce_placeholders(out.output.body, list(out.output.open_questions))
+        used = [hid for n in dict.fromkeys(out.output.sources_used) for hid in by_number.get(n, [])]
+        return out, enforce_placeholders(out.output.body, list(out.output.open_questions)), used
 
     # -- new drafts --------------------------------------------------------------------------
 
@@ -185,12 +246,14 @@ class DraftProcessor:
         """Draft one conversation. Returns False to stop model work (llama-server down)."""
         tasks = self._store.draftable_tasks(conversation_id)
         target = self._store.reply_target(conversation_id)
-        if not tasks or target is None:
+        if not tasks or target is None or self._waiting_for_research(conversation_id):
             return True
         if not self._model_ready(result):
             return False
         try:
-            out, questions = self._generate(conversation_id, tasks, f"draft:{conversation_id}")
+            out, questions, used = self._generate(
+                conversation_id, tasks, f"draft:{conversation_id}"
+            )
         except LLMUnavailable as exc:
             log.warning("drafts paused mid-batch: %s", exc)
             result.paused = True
@@ -219,6 +282,7 @@ class DraftProcessor:
         if draft_id is None:
             log.info("conversation %s was drafted elsewhere; result discarded", conversation_id)
             return True
+        self._store.mark_hits_used(used)
         result.created += 1
         result.fresh.add(draft_id)
         log.info("draft %d created for conversation %s", draft_id, conversation_id)
@@ -262,7 +326,7 @@ class DraftProcessor:
         if draft.in_outlook and outlook is None:
             return True  # Outlook writes are off; it is refreshed once they are back on
         tasks = self._cover_tasks(draft)
-        if not tasks:
+        if not tasks or self._waiting_for_research(draft.conversation_id):
             return True
         try:
             if (
@@ -275,7 +339,9 @@ class DraftProcessor:
                 return False
             self._store.mark_stale(draft.id)
             try:
-                out, questions = self._generate(draft.conversation_id, tasks, f"draft-{draft.id}")
+                out, questions, used = self._generate(
+                    draft.conversation_id, tasks, f"draft-{draft.id}"
+                )
             except LLMUnavailable as exc:
                 log.warning("drafts paused mid-batch: %s", exc)
                 result.paused = True
@@ -329,6 +395,7 @@ class DraftProcessor:
             task_ids=[t.id for t in tasks],
             change_key=change_key,
         )
+        self._store.mark_hits_used(used)
         result.refreshed += 1
         log.info("draft %d refreshed", draft.id)
         return True

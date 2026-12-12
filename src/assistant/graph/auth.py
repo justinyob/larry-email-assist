@@ -32,6 +32,21 @@ PHASE_1_SCOPES: tuple[str, ...] = (*PHASE_0_SCOPES, "Mail.Read")
 PHASE_3_SCOPES: tuple[str, ...] = (*PHASE_1_SCOPES, "Mail.ReadWrite")
 # What this build asks for. Adding a scope makes the next sign-in ask for consent again.
 SCOPES: tuple[str, ...] = PHASE_3_SCOPES
+# Phase 4: search permissions per research source, added only for the sources turned on.
+# Mail search is covered by Mail.Read. Files.Read.All is enough for driveItem search.
+RESEARCH_SCOPES: dict[str, tuple[str, ...]] = {
+    "message": (),
+    "chat": ("Chat.Read",),
+    "file": ("Files.Read.All",),
+}
+
+
+def scopes_for(research_sources: Sequence[str] = ()) -> tuple[str, ...]:
+    """The scopes to ask for: the Phase 3 set plus those the research sources need."""
+    extra = [scope for source in research_sources for scope in RESEARCH_SCOPES[source]]
+    return tuple(dict.fromkeys((*SCOPES, *extra)))
+
+
 RESERVED_SCOPES = frozenset({"openid", "profile", "offline_access"})
 FORBIDDEN_SCOPES = frozenset({"mail.send", "mail.send.shared"})
 

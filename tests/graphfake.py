@@ -2,7 +2,8 @@
 
 Answers the GET paths the sync needs, from the synthetic fixtures in tests/fixtures/delta/, and
 the Phase 3 draft calls: createReplyAll, PATCH of a draft it created, GET of a draft, and the
-Drafts folder listing. Any other write fails the test, and so does a PATCH of anything that is
+Drafts folder listing, and Phase 4 search (`POST /search/query`, answered from `searches`).
+Any other write fails the test, and so does a PATCH of anything that is
 not one of its drafts (the allow-list should have refused it before sending).
 """
 
@@ -113,6 +114,10 @@ class FakeGraph:
         self.missing_messages: set[str] = set()  # createReplyAll on these returns 404
         # Called first for every request; return a response to override the default.
         self.overrides: list[Override] = []
+        # (entityType, queryString) -> searchResponse fixture name, or a status code to fail.
+        self.searches: dict[tuple[str, str], str | int] = {}
+        # message id -> message JSON, for GET /me/messages/{id} (e.g. a mail search hit).
+        self.message_json: dict[str, dict[str, Any]] = {}
 
     def fixture(self, name: str) -> Any:
         return relative_dates(load_fixture(name), self.now)
@@ -169,6 +174,8 @@ class FakeGraph:
         return httpx.Response(200, json=self.fixture(name))
 
     def _message(self, message_id: str, select: str) -> httpx.Response:
+        if message_id in self.message_json:
+            return httpx.Response(200, json=self.message_json[message_id])
         if select == "uniqueBody" and message_id in self.unique_bodies:
             return httpx.Response(200, json=self.fixture(self.unique_bodies[message_id]))
         if message_id in self.messages:
@@ -177,7 +184,30 @@ class FakeGraph:
 
     # -- drafts ------------------------------------------------------------------------------
 
+    def _search(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        (req,) = body["requests"]  # the service takes one searchRequest per call
+        (entity,) = req["entityTypes"]  # message, chatMessage and driveItem never combine
+        assert req["from"] == 0
+        if entity == "message":
+            assert req["size"] <= 25
+        answer = self.searches.get((entity, req["query"]["queryString"]))
+        if isinstance(answer, int):
+            return httpx.Response(answer, json={"error": {"code": "Forbidden"}})
+        if answer is None:
+            return httpx.Response(200, json={"value": [{"searchTerms": [], "hitsContainers": []}]})
+        return httpx.Response(200, json=self.fixture(answer))
+
+    def search_requests(self) -> list[dict[str, Any]]:
+        return [
+            json.loads(r.content)["requests"][0]
+            for r in self.requests
+            if r.url.path == "/v1.0/search/query"
+        ]
+
     def _write(self, request: httpx.Request, path: str) -> httpx.Response:
+        if request.method == "POST" and path == "/v1.0/search/query":
+            return self._search(request)
         if request.method == "POST" and (
             m := re.fullmatch(r"/v1\.0/me/messages/([^/]+)/createReplyAll", path)
         ):

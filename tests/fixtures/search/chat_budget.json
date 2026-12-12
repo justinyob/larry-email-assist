@@ -1,0 +1,45 @@
+{
+  "value": [
+    {
+      "searchTerms": ["acme", "budget"],
+      "hitsContainers": [
+        {
+          "hits": [
+            {
+              "hitId": "AAMkChatHit001+abc/def=",
+              "rank": 1,
+              "summary": "...the <c0>Acme</c0> <c0>budget</c0> for Q1 is 40k, approved by finance<ddd/>",
+              "resource": {
+                "@odata.type": "microsoft.graph.chatMessage",
+                "id": "1765000000001",
+                "createdDateTime": "@days_ago:3",
+                "lastModifiedDateTime": "@days_ago:3",
+                "subject": "",
+                "importance": "normal",
+                "webLink": "https://teams.example.com/l/message/19:synthetic@thread.v2/1765000000001",
+                "from": {"emailAddress": {"name": "Sam Lee", "address": "sam.lee@example.com"}},
+                "channelIdentity": {},
+                "etag": "1765000000001",
+                "chatId": "19:synthetic@thread.v2"
+              }
+            },
+            {
+              "hitId": "AAMkChatHit002=",
+              "rank": 2,
+              "summary": "lunch at noon?",
+              "resource": {
+                "@odata.type": "microsoft.graph.chatMessage",
+                "id": "1765000000002",
+                "createdDateTime": "@days_ago:2",
+                "from": {"emailAddress": {"name": "Riley Park", "address": "riley@example.com"}},
+                "chatId": "19:synthetic@thread.v2"
+              }
+            }
+          ],
+          "total": 2,
+          "moreResultsAvailable": false
+        }
+      ]
+    }
+  ]
+}

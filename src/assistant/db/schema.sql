@@ -1,4 +1,4 @@
--- Assistant state. Schema version 4 (PRAGMA user_version); see MIGRATIONS in store.py.
+-- Assistant state. Schema version 5 (PRAGMA user_version); see MIGRATIONS in store.py.
 -- Every pipeline stage reads its work queue from a status column, so a crash resumes cleanly.
 -- Applied by store.apply_schema(); safe to run more than once.
 
@@ -56,8 +56,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   todo_task_id            TEXT,
   created_at              TEXT NOT NULL,
   updated_at              TEXT NOT NULL,
-  redraft_requested       INTEGER NOT NULL DEFAULT 0  -- v4: `assistant redraft` or
+  redraft_requested       INTEGER NOT NULL DEFAULT 0, -- v4: `assistant redraft` or
                                            -- `run --retry-errors` asked for a new draft
+  research_status         TEXT             -- v5, Phase 4: NULL not researched yet | done
+                                           -- | skipped (no lookup needed) | error
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_conv ON tasks(conversation_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
@@ -99,6 +101,8 @@ CREATE TABLE IF NOT EXISTS draft_tasks (
 );
 CREATE INDEX IF NOT EXISTS idx_draft_tasks_task ON draft_tasks(task_id);
 
+-- Search results found for a reply task (Phase 4). Untrusted content, like mail. rank orders
+-- a task's hits (1 first); used marks the hits a draft cited in sources_used.
 CREATE TABLE IF NOT EXISTS research_hits (
   id           INTEGER PRIMARY KEY,
   task_id      INTEGER NOT NULL REFERENCES tasks(id),
@@ -108,8 +112,14 @@ CREATE TABLE IF NOT EXISTS research_hits (
   snippet      TEXT,
   web_url      TEXT,
   rank         INTEGER,
-  used         INTEGER NOT NULL DEFAULT 0
+  used         INTEGER NOT NULL DEFAULT 0,
+  author       TEXT,                       -- v5 columns from here
+  hit_date     TEXT,
+  query_text   TEXT,                       -- the planner's query that found it
+  body_text    TEXT                        -- full text, for the top two mail hits only
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_research_hits_source
+  ON research_hits(task_id, source_type, source_id);
 
 CREATE TABLE IF NOT EXISTS llm_calls (
   id                 INTEGER PRIMARY KEY,
