@@ -90,7 +90,34 @@ def test_get_draft_states() -> None:
     assert drafts.get_draft("AAMkD1=") is None
     with pytest.raises(GraphError):
         drafts.get_draft("AAMkD1=")
-    assert respx.calls[0].request.url.params["$select"] == "id,isDraft,changeKey"
+    assert respx.calls[0].request.url.params["$select"] == "id,isDraft,changeKey,parentFolderId"
+
+
+@respx.mock
+def test_an_unsent_draft_outside_drafts_counts_as_deleted() -> None:
+    """Deleted drafts are still found by immutable id: in Deleted Items, then in Recoverable
+    Items (seen on the work machine, 2026-12-12). A sent one is left to Phase 2."""
+    folder = respx.get(f"{ROOT}/me/mailFolders/drafts").mock(
+        return_value=httpx.Response(200, json={"id": "AAMkDrafts="})
+    )
+    draft = {"id": "AAMkD1=", "isDraft": True, "changeKey": "CK"}
+    respx.get(f"{ROOT}/me/messages/AAMkD1=").mock(
+        side_effect=[
+            httpx.Response(200, json=draft | {"parentFolderId": "AAMkTrash="}),
+            httpx.Response(200, json=draft | {"parentFolderId": "AAMkRecoverable="}),
+            httpx.Response(200, json=draft | {"parentFolderId": "AAMkDrafts="}),
+            httpx.Response(200, json=draft | {"isDraft": False, "parentFolderId": "AAMkSent="}),
+            httpx.Response(200, json=draft | {"parentFolderId": "AAMkTrash=", "body": {}}),
+        ]
+    )
+    drafts = client()
+    assert drafts.get_draft("AAMkD1=") is None  # Deleted Items
+    assert drafts.get_draft("AAMkD1=") is None  # Recoverable Items
+    assert drafts.get_draft("AAMkD1=") is not None  # still in Drafts
+    sent = drafts.get_draft("AAMkD1=")
+    assert sent is not None and sent.is_draft is False
+    assert drafts.read_draft("AAMkD1=") is None  # never adopted after a crash either
+    assert folder.call_count == 1  # the folder id is read once
 
 
 @respx.mock
