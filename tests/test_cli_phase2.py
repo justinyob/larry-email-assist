@@ -263,7 +263,7 @@ def test_resolve_eval_reports_accuracy_without_mail_content(
     assert "accuracy on blind labels only: 1.000" in result.output
     assert "Reply." not in result.output  # no mail content in the shareable output
     (report,) = (tmp_path / "data" / "evals").glob("resolve-*.json")
-    saved = json.loads(report.read_text())
+    saved = json.loads(report.read_text(encoding="utf-8"))
     assert saved["metrics"]["accuracy"] == 0.5
     assert saved["metrics"]["confusion"] == {"partial": {"yes": 1}, "yes": {"yes": 1}}
     # The request travels with the task snapshot, as in the pipeline.

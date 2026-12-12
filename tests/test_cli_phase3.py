@@ -242,7 +242,7 @@ def test_eval_rate_is_blind_and_reports_the_share_rated_4_or_5(
     assert f"{MODEL_NAME}  draft.v2: 2 rated, 0.500 rated 4 or 5" in summary
     ratings = load_ratings(ratings_path(tmp_path / "data" / "evalset"))
     assert sorted(r.score for r in ratings.values()) == [2, 5]
-    saved = (tmp_path / "data" / "evalset" / "draft_ratings.jsonl").read_text()
+    saved = (tmp_path / "data" / "evalset" / "draft_ratings.jsonl").read_text(encoding="utf-8")
     assert "revenue was" not in saved  # ids, model, prompt and score only
     first = json.loads(saved.splitlines()[0])
     assert set(first) == {

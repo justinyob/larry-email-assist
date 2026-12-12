@@ -286,5 +286,9 @@ def token_is(token: str) -> Callable[[httpx.Request], bool]:
 
 
 def error_response(status: int, fixture: str | None = None, **headers: str) -> httpx.Response:
-    body = json.loads((FIXTURES / fixture).read_text()) if fixture else {"error": {"code": "x"}}
+    body = (
+        json.loads((FIXTURES / fixture).read_text(encoding="utf-8"))
+        if fixture
+        else {"error": {"code": "x"}}
+    )
     return httpx.Response(status, json=body, headers=headers)
