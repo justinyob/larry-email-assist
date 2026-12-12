@@ -248,7 +248,7 @@ def test_eval_run_reports_metrics_without_mail_content(
 
     reports = list((tmp_path / "data" / "evals").glob("triage-*.json"))
     assert len(reports) == 1
-    saved = json.loads(reports[0].read_text())
+    saved = json.loads(reports[0].read_text(encoding="utf-8"))
     assert saved["metrics"]["recall"] == 0.5
     sources = sorted(c["source"] for c in saved["cases"])
     assert sources == ["model"] * 4 + ["prefilter:cc_only"]
@@ -355,7 +355,9 @@ def test_eval_run_reports_blind_recall_separately(
         "labels: 1 confirmed against a shown prediction, 1 blind; recall on blind labels only: "
         "0.000 (1 needs_reply/action_for_me)"
     ) in result.output
-    saved = json.loads(next((tmp_path / "data" / "evals").glob("triage-*.json")).read_text())
+    saved = json.loads(
+        next((tmp_path / "data" / "evals").glob("triage-*.json")).read_text(encoding="utf-8")
+    )
     assert sorted(c["blind"] for c in saved["cases"]) == [False, True]
 
 

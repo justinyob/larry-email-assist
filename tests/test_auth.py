@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -145,8 +146,9 @@ def test_plaintext_cache_refused_unless_opted_in(
 
     cache = build_token_cache(path, allow_plaintext=True)
     assert cache is not None
-    assert path.exists()
-    assert (path.stat().st_mode & 0o777) == 0o600
+    if os.name == "posix":  # Windows has no mode bits; the file sits in the user profile
+        assert path.exists()
+        assert (path.stat().st_mode & 0o777) == 0o600
 
 
 def test_missing_gi_module_is_handled(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

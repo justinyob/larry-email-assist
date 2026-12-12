@@ -9,8 +9,30 @@
       "Edit(./.env)",
       "Bash(cat data/*)",
       "Bash(cat ./data/*)",
+      "Bash(head data/*)",
+      "Bash(tail data/*)",
+      "Bash(less data/*)",
       "Bash(sqlite3 data/*)",
-      "Bash(sqlite3 ./data/*)"
+      "Bash(sqlite3 ./data/*)",
+      "Bash(cat .env)",
+      "Bash(uv run assistant tasks:*)",
+      "Bash(uv run assistant eval label:*)",
+      "Bash(uv run assistant eval rate)",
+      "Bash(uv run assistant eval rate --count:*)",
+      "Bash(uv run assistant eval rate --seed:*)",
+      "Bash(uv run assistant done:*)",
+      "Bash(uv run assistant dismiss:*)",
+      "Bash(uv run assistant reopen:*)",
+      "Bash(uv run assistant redraft:*)",
+      "Bash(assistant tasks:*)",
+      "Bash(assistant eval label:*)",
+      "Bash(assistant eval rate)",
+      "Bash(assistant eval rate --count:*)",
+      "Bash(assistant eval rate --seed:*)",
+      "Bash(assistant done:*)",
+      "Bash(assistant dismiss:*)",
+      "Bash(assistant reopen:*)",
+      "Bash(assistant redraft:*)"
     ]
   }
 }
