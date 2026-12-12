@@ -413,10 +413,10 @@ Phase 4 grounds drafts in what your tenant already knows, using Graph search und
 
 **Done when**
 
-- [ ] A fixture question answerable from a fixture chat produces a draft that uses it and lists the source.
-- [ ] Tasks that need no lookup make no search calls.
-- [ ] Each draft's sources are stored with working links.
-- [ ] Drafts with research score higher on the eval set than drafts without, on the same threads. *Measured with `assistant eval research --generate N` (each researched conversation drafted twice, with and without hits, nothing stored as a draft), then `assistant eval research` (blind A/B, 1-5 each), then `--summary`: passes when the mean with research is higher over at least 10 rated pairs.*
+- [x] A fixture question answerable from a fixture chat produces a draft that uses it and lists the source. *Covered by fixture tests (`test_chat_answer_reaches_the_draft_which_lists_it_as_a_source`).*
+- [x] Tasks that need no lookup make no search calls. *Covered by fixture tests (`test_task_needing_no_lookup_makes_no_search_calls`).*
+- [ ] Each draft's sources are stored with working links. *Stored with their links (fixture tests); that the links open waits for a click on the review page.*
+- [ ] *Optional, deferred 2026-12-12: only two conversations had research to compare; the project proceeds without it for now.* Drafts with research score higher on the eval set than drafts without, on the same threads. *Measured with `assistant eval research --generate N` (each researched conversation drafted twice, with and without hits, nothing stored as a draft), then `assistant eval research` (blind A/B, 1-5 each), then `--summary`: passes when the mean with research is higher over at least 10 rated pairs.*
 
 ## Phase 5: review UI with built-in evaluation, To Do sync and running as a service
 
@@ -572,8 +572,9 @@ run and read there. This section replaces docs/HANDOFF.md.
 **State (2026-12-12)**
 
 - Phases 0 to 3 are closed (Phase 2's resolver-accuracy item optional, deferred). Phase 4 is
-  built and running with all three sources; its last Done-when item waits for rated pairs
-  (`assistant eval research`, or the review page).
+  built and running with all three sources; its research-comparison item is optional,
+  deferred 2026-12-12 (two pairs so far; rerun `eval research --generate N` once more
+  conversations have research, and rate them on the review page).
 - Phase 5a (review page with built-in evaluation) is built on branch `phase-5a-review-page`,
   schema v6. Stop `assistant run` before upgrading; the first command after it migrates the
   database. Start the page with `assistant web`.
