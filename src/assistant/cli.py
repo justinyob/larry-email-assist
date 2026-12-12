@@ -555,6 +555,7 @@ def tasks(
         counts = store.triage_status_counts()
         resolve_counts = store.resolve_status_counts()
         drafts = store.latest_drafts_by_task()
+        blocked = store.blocked_by_edited_draft()
     finally:
         store.close()
     now = datetime.now(UTC)
@@ -572,7 +573,12 @@ def tasks(
         typer.echo(f"       re:   {item.subject or '(no subject)'}")
         if t.resolution_note:
             typer.echo(f"       note: {t.resolution_note.splitlines()[-1]}")
-        if t.id in drafts:
+        if t.id in blocked:
+            typer.echo(
+                f"       draft: waiting on your edited draft #{blocked[t.id]} in this thread; "
+                f"send it, or delete it and run `assistant redraft {t.id}`"
+            )
+        elif t.id in drafts:
             typer.echo(f"       draft: {_draft_state(drafts[t.id], t.id)}")
         if item.web_link:
             typer.echo(f"       {item.web_link}")
@@ -587,6 +593,13 @@ def tasks(
         typer.secho(
             f"{len(failed_drafts)} draft(s) failed. Retry with "
             "`assistant run --once --retry-errors`.",
+            fg="yellow",
+        )
+    waiting = [i.task.id for i in items if i.task.id in blocked]
+    if waiting:
+        typer.secho(
+            f"{len(waiting)} task(s) get no draft while your edited draft in their thread "
+            "stays unsent.",
             fg="yellow",
         )
     if resolve_counts.get("error"):
