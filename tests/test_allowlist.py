@@ -131,7 +131,7 @@ ALLOWED: list[tuple[str, str]] = [
     ("POST", f"/me/todo/lists/{LIST}/tasks"),
     ("PATCH", f"/me/todo/lists/{LIST}/tasks/{TASK}"),
     # Phase 5b reads, with link shapes from Microsoft Learn (todotask-delta), checked 2026-12-12.
-    ("GET", "/me/todo/lists?$select=id,displayName"),
+    ("GET", "/me/todo/lists"),
     ("GET", f"/me/todo/lists/{LIST}/tasks/delta?$select=id,status&$expand=linkedResources"),
     (
         "GET",

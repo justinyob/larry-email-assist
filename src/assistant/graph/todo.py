@@ -8,7 +8,7 @@ Checked against Microsoft Learn on 2026-12-12 (todo-list-lists, todotasklist-pos
 todotask-update, todotask-delta, todotask, linkedresource):
 
 - `GET /me/todo/lists` returns todoTaskList objects (`id`, `displayName`, ...); collections
-  page with `@odata.nextLink`.
+  page with `@odata.nextLink`. It is called with no query options (see `find_list`).
 - `POST /me/todo/lists/{list}/tasks` (201) takes a todoTask, including `linkedResources`
   inline (`webUrl`, `applicationName`, `displayName`, `externalId`). `webUrl` is optional.
 - `PATCH /me/todo/lists/{list}/tasks/{task}` (200) sets `status` (`notStarted`, `inProgress`,
@@ -132,9 +132,12 @@ class GraphTodo:
         self._graph = graph
 
     def find_list(self, display_name: str) -> str | None:
-        """The id of the list with this name (case-insensitive), or None."""
+        """The id of the list with this name (case-insensitive), or None.
+
+        No query options: the docs say only that "some" are supported, and `$select` was
+        refused with 400 invalidRequest on the first live run (2026-12-12)."""
         url: str | None = "/me/todo/lists"
-        params: dict[str, str] | None = {"$select": "id,displayName"}
+        params: dict[str, str] | None = None
         wanted = display_name.casefold()
         for _ in range(LIST_MAX_PAGES):
             if url is None:
