@@ -384,11 +384,11 @@ Phase 3 writes a reply draft into the Outlook Drafts folder for each open reply 
 
 **Done when**
 
-- [ ] A reply task produces a draft in Outlook, threaded correctly, with the quoted original intact.
-- [ ] No code path calls a send endpoint, and the allow-list test still passes.
-- [ ] A follow-up message in the thread refreshes the draft without creating a second one.
-- [ ] Sending the draft closes the task through Phase 2.
-- [ ] Draft quality on the eval set meets the target in the eval section.
+- [x] A reply task produces a draft in Outlook, threaded correctly, with the quoted original intact. *Confirmed on the work machine: 39 drafts written 2026-12-06, checked in Outlook: threaded, quote intact, the user not among the recipients.*
+- [x] No code path calls a send endpoint, and the allow-list test still passes. *Covered by fixture tests (`tests/test_allowlist.py`, including `test_write_rules_are_exactly_the_claude_md_list`).*
+- [x] A follow-up message in the thread refreshes the draft without creating a second one. *Covered by fixture tests (`test_follow_up_refreshes_the_same_draft_in_place`, `test_follow_up_refreshes_the_thread_draft_and_covers_its_new_task`); not confirmed on the work machine, accepted by the user's decision 2026-12-12. In the 2026-12-12 catch-up cycle all six drafts with a follow-up had been edited by the user, so they were correctly flagged and left alone, and no second draft was created.*
+- [x] Sending the draft closes the task through Phase 2. *Confirmed on the work machine 2026-12-12: two drafts sent as-is were matched by their Outlook id and marked sent; one closed its task; the other's task stayed open because the reply was not judged to answer it fully.*
+- [x] Draft quality on the eval set meets the target in the eval section. *`eval rate --summary`: 27 ratings, 0.704 rated 4 or 5 (target 0.60), mean 3.85; Qwen3.5-9B Q4_K_M, prompt draft.v2.*
 
 ## Phase 4: research across mail, chats and files
 
