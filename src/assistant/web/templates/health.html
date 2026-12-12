@@ -34,6 +34,7 @@ Triage, check-off, research and drafts wait, and their queues below drain once i
   <tr><td>Research</td><td>{{ counts(h.research) }}</td></tr>
   <tr><td>Tasks</td><td>{{ counts(h.tasks) }}</td></tr>
   <tr><td>Drafts</td><td>{{ counts(h.drafts) }}</td></tr>
+  <tr><td>Retention</td><td>{% if h.retention_days == 0 %}off: mail text is kept{% elif h.retention_days %}mail text older than {{ h.retention_days }} days is purged daily; {% if h.last_purge_at %}last {{ h.last_purge_at }} ({{ counts(h.last_purge) }}){% else %}not run yet{% endif %}{% else %}unknown{% endif %}</td></tr>
   <tr><td>To Do</td><td>{% if h.todo or h.todo_lists %}{{ counts(h.todo) }}{% for l in h.todo_lists %}; list read {{ l.last_sync_at or "never" }}{% endfor %}{% else %}off or not used yet{% endif %}</td></tr>
 </table>
 

@@ -58,7 +58,11 @@
       "Bash(uv run python -m assistant web:*)",
       "Bash(uv run python -m assistant tasks:*)",
       "Bash(python -m assistant web:*)",
-      "Bash(python -m assistant tasks:*)"
+      "Bash(python -m assistant tasks:*)",
+      "Bash(uv run assistant purge)",
+      "Bash(assistant purge)",
+      "Bash(uv run python -m assistant purge)",
+      "Bash(python -m assistant purge)"
     ]
   }
 }

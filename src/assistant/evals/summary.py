@@ -46,6 +46,7 @@ from assistant.evals.research import (
     pair_ratings_path,
     pairs_path,
 )
+from assistant.retention import last_purge
 
 TARGET_EXTRACT_FOUND = 0.85
 PRODUCTION_DAYS = 7  # window for schema validity and latency from live model calls
@@ -110,6 +111,9 @@ class ErrorCount(BaseModel):
 class Health(BaseModel):
     llm_server_ok: bool
     writes_paused_since: str | None  # `assistant pause` (Phase 5c); None when writes are on
+    retention_days: int | None  # None: not known to this caller; 0: keep everything
+    last_purge_at: str | None
+    last_purge: dict[str, int]  # counts of the last purge: messages, drafts, research_hits
     llm_server_url: str
     sync: list[SyncInfo]
     queues: dict[str, int]  # work waiting per pipeline stage
@@ -571,7 +575,14 @@ def signals(store: Store) -> Signals:
 # -- health ----------------------------------------------------------------------------------
 
 
-def health(store: Store, llm_server_ok: bool, llm_server_url: str, now: datetime) -> Health:
+def health(
+    store: Store,
+    llm_server_ok: bool,
+    llm_server_url: str,
+    now: datetime,
+    retention_days: int | None = None,
+) -> Health:
+    purged = last_purge(store)
     since = (now - timedelta(hours=ERROR_HOURS)).isoformat(timespec="seconds")
     errors = [ErrorCount(stage=s, error=e, count=n) for s, e, n in store.llm_errors_since(since)]
     triage = store.count_by("messages", "triage_status")
@@ -580,6 +591,9 @@ def health(store: Store, llm_server_ok: bool, llm_server_url: str, now: datetime
     return Health(
         llm_server_ok=llm_server_ok,
         writes_paused_since=store.writes_paused_since(),
+        retention_days=retention_days,
+        last_purge_at=None if purged is None else purged.at,
+        last_purge={} if purged is None else purged.counts._asdict(),
         llm_server_url=llm_server_url,
         sync=[
             SyncInfo(folder=s.folder, last_sync_at=s.last_sync_at) for s in store.all_sync_states()
@@ -632,10 +646,11 @@ def build_summary(
     llm_server_ok: bool,
     llm_server_url: str,
     now: datetime | None = None,
+    retention_days: int | None = None,
 ) -> Summary:
     now = now or datetime.now(UTC)
     return Summary(
         generated_at=now.isoformat(timespec="seconds"),
-        health=health(store, llm_server_ok, llm_server_url, now),
+        health=health(store, llm_server_ok, llm_server_url, now, retention_days),
         eval=eval_summary(store, evals_dir, evalset_dir, now),
     )

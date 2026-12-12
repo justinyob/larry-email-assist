@@ -139,6 +139,11 @@ class Settings(BaseSettings):
     # If it is already running when the service starts, the service leaves it alone.
     llama_server_command: str = ""
 
+    # Retention (decided 2026-12-12): mail text older than this many days is purged daily by
+    # `assistant run` (bodies, ended drafts, old research); the eval set and threads with open
+    # work are kept. 0 keeps everything. At least 14 otherwise, so a typo can't wipe recent mail.
+    retention_days: int = Field(default=90, ge=0)
+
     # Other addresses that are you (comma-separated), in addition to user_email and /me.
     user_aliases: Annotated[list[str], NoDecode] = Field(default_factory=list)
     # JSON list of regexes for senders that never need action.
@@ -146,6 +151,13 @@ class Settings(BaseSettings):
     automated_sender_patterns: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: list(DEFAULT_AUTOMATED_SENDER_PATTERNS)
     )
+
+    @field_validator("retention_days")
+    @classmethod
+    def _retention_sane(cls, value: int) -> int:
+        if 0 < value < 14:
+            raise ValueError("retention_days must be 0 (keep everything) or at least 14")
+        return value
 
     @field_validator("llama_server_command")
     @classmethod

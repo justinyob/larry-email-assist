@@ -574,7 +574,7 @@ Inbound mail is attacker-controlled text, so safety rests on what the code is ab
 
 - The database, token cache, logs and eval set live in `data/`, on an encrypted disk.
 - The token cache is encrypted through `msal-extensions`.
-- Message bodies older than a configurable retention period are purged. Default is 90 days.
+- Message bodies older than a configurable retention period are purged. Default is 90 days. *Built 2026-12-12: `assistant run` purges once a day (`assistant purge [--dry-run]` by hand). Message bodies, ended drafts' text and quotes, and closed tasks' research text are emptied; the eval set and threads with open work are kept; SQLite `secure_delete` zeroes the text in the file and the write-ahead log is emptied after each purge. Health and `/api/summary` show the last purge.*
 - Logs carry ids and stage names. Bodies appear only at DEBUG level.
 - llama-server and the web UI bind to `127.0.0.1` only.
 
@@ -644,14 +644,14 @@ run and read there. This section replaces docs/HANDOFF.md.
 
 ## Open decisions
 
-Three choices are still open.
+Two choices are still open.
 
 - [x] Graph approval from IT, or the Outlook COM fallback. **Decided 2026-12-05: Graph. IT approved the app registration and the scopes in the access table above.**
 - [x] Operating system of the work machine, which decides the service wrapper and whether COM is available. **Decided 2026-12-05: Windows (Task Scheduler for the Phase 5 service).**
 - [x] Reply or reply-all as the default for drafts. **Decided 2026-12-06: reply-all. Every draft is created with `createReplyAll`, whatever the number of recipients.**
 - [ ] Backfill window for the first sync. Default is 14 days.
 - [x] Tasks mirrored to Microsoft To Do, or kept local only. **Decided 2026-12-12: mirrored, opt-in (`ASSISTANT_TODO_SYNC`), to a list you create named `Assistant`.**
-- [ ] Retention period for stored message bodies. Default is 90 days.
+- [x] Retention period for stored message bodies. Default is 90 days. **Decided 2026-12-12: 90 days (`ASSISTANT_RETENTION_DAYS`, 0 keeps everything). Purged after that: message bodies, the text and quote of drafts that have ended, and research snippets and texts of tasks closed that long ago. Kept: subjects and the task list, messages in the eval set, and any thread with an open task or a live draft. Deleted text is overwritten (SQLite `secure_delete`). Only the local copy is purged; the mail stays in Outlook.**
 - [ ] Teams chats as a task source in a later phase, beyond research.
 
 ## Sources
