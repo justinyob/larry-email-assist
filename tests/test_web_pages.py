@@ -281,3 +281,14 @@ def test_task_page_and_health_show_the_todo_mirror(web: Web, seeded: Seeded) -> 
     summary = web.client.get("/api/summary").json()["health"]
     assert summary["todo"] == {"synced": 1, "failed": 1}
     assert [t["folder"] for t in summary["todo_lists"]] == ["AAMkTodoList="]
+
+
+def test_health_shows_when_writes_are_paused(web: Web, seeded: Seeded) -> None:
+    assert "Writes are paused" not in web.client.get("/health").text
+    store = web.store()
+    try:
+        since = store.pause_writes()
+    finally:
+        store.close()
+    assert f"Writes are paused since {since}" in web.client.get("/health").text
+    assert web.client.get("/api/summary").json()["health"]["writes_paused_since"] == since

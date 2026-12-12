@@ -109,6 +109,7 @@ class ErrorCount(BaseModel):
 
 class Health(BaseModel):
     llm_server_ok: bool
+    writes_paused_since: str | None  # `assistant pause` (Phase 5c); None when writes are on
     llm_server_url: str
     sync: list[SyncInfo]
     queues: dict[str, int]  # work waiting per pipeline stage
@@ -578,6 +579,7 @@ def health(store: Store, llm_server_ok: bool, llm_server_url: str, now: datetime
     resolve.pop("none", None)  # inbound mail has no resolve status
     return Health(
         llm_server_ok=llm_server_ok,
+        writes_paused_since=store.writes_paused_since(),
         llm_server_url=llm_server_url,
         sync=[
             SyncInfo(folder=s.folder, last_sync_at=s.last_sync_at) for s in store.all_sync_states()

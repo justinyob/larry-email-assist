@@ -134,6 +134,11 @@ class Settings(BaseSettings):
     # Review page (Phase 5a), `assistant web`. Always on 127.0.0.1; only the port is set here.
     web_port: int = Field(default=8765, ge=1024, le=65535)
 
+    # Service (Phase 5c), `assistant service run`: the llama-server command line it starts, as
+    # you would type it (passed to Windows as-is, no shell). Empty: start llama-server yourself.
+    # If it is already running when the service starts, the service leaves it alone.
+    llama_server_command: str = ""
+
     # Other addresses that are you (comma-separated), in addition to user_email and /me.
     user_aliases: Annotated[list[str], NoDecode] = Field(default_factory=list)
     # JSON list of regexes for senders that never need action.
@@ -141,6 +146,14 @@ class Settings(BaseSettings):
     automated_sender_patterns: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: list(DEFAULT_AUTOMATED_SENDER_PATTERNS)
     )
+
+    @field_validator("llama_server_command")
+    @classmethod
+    def _llama_on_loopback(cls, value: str) -> str:
+        host = re.search(r"(?:^|\s)--host[\s=]+\"?([^\s\"]+)", value)
+        if host and host.group(1) not in {"127.0.0.1", "localhost", "::1"}:
+            raise ValueError(f"llama_server_command must bind to 127.0.0.1, not {host.group(1)!r}")
+        return value.strip()
 
     @field_validator("user_aliases", mode="before")
     @classmethod
@@ -226,6 +239,14 @@ class Settings(BaseSettings):
     @cached_property
     def db_path(self) -> Path:
         return self.data_dir / "assistant.db"
+
+    @cached_property
+    def run_lock_path(self) -> Path:
+        return self.data_dir / "run.lock"
+
+    @cached_property
+    def logs_dir(self) -> Path:
+        return self.data_dir / "logs"
 
     @cached_property
     def token_cache_path(self) -> Path:

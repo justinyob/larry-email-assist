@@ -51,6 +51,18 @@ class GraphError(Exception):
         self.request_id = request_id
 
 
+class WritesPaused(GraphError):
+    """`assistant pause` is on: a write was refused before it was sent (Phase 5c). Stages treat
+    it like a temporary error, so the write is tried again after `assistant resume`."""
+
+    def __init__(self, method: str, path: str) -> None:
+        super().__init__(0, "writesPaused", None, method, path)
+
+
+def never_paused() -> bool:
+    return False
+
+
 def parse_retry_after(value: str | None, *, now: datetime | None = None) -> float | None:
     """Seconds to wait from a Retry-After header (delta-seconds or HTTP-date), or None."""
     if value is None:
@@ -83,6 +95,7 @@ class GraphClient:
         http: httpx.Client | None = None,
         is_owned_draft: DraftOwnership = no_owned_drafts,
         is_owned_todo: TodoOwnership = no_owned_todo,
+        writes_paused: Callable[[], bool] = never_paused,
         max_retries: int = 5,
         max_wait_s: float = 120.0,
         sleep: Callable[[float], None] = time.sleep,
@@ -91,6 +104,7 @@ class GraphClient:
         self._http = http or httpx.Client(timeout=httpx.Timeout(30.0), follow_redirects=False)
         self._is_owned_draft = is_owned_draft
         self._is_owned_todo = is_owned_todo
+        self._writes_paused = writes_paused
         self._max_retries = max_retries
         self._max_wait_s = max_wait_s
         self._sleep = sleep
@@ -121,6 +135,9 @@ class GraphClient:
         checked = check_request(
             method, url, is_owned_draft=self._is_owned_draft, is_owned_todo=self._is_owned_todo
         )
+        if checked.rule.is_write and self._writes_paused():
+            log.warning("Graph %s refused: writes are paused", checked.rule.name)
+            raise WritesPaused(checked.method, checked.rule.name)
 
         attempt = 0
         while True:

@@ -1,4 +1,4 @@
--- Assistant state. Schema version 7 (PRAGMA user_version); see MIGRATIONS in store.py.
+-- Assistant state. Schema version 8 (PRAGMA user_version); see MIGRATIONS in store.py.
 -- Every pipeline stage reads its work queue from a status column, so a crash resumes cleanly.
 -- Applied by store.apply_schema(); safe to run more than once.
 
@@ -77,6 +77,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_todo ON tasks(todo_task_id)
   WHERE todo_task_id IS NOT NULL;
 
 -- The To Do list tasks are mirrored to (Phase 5b, v7), found by name, and its delta link.
+-- Switches the tool keeps for itself (Phase 5c, v8). `writes_paused`: set by `assistant pause`
+-- (value = when), removed by `assistant resume`.
+CREATE TABLE IF NOT EXISTS app_state (
+  key         TEXT PRIMARY KEY,
+  value       TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS todo_lists (
   list_id       TEXT PRIMARY KEY,
   display_name  TEXT NOT NULL,

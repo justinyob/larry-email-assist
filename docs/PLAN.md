@@ -488,6 +488,15 @@ Phase 5 makes the tool something you live in: a local page for review that also 
 3. Rotate logs, and keep message bodies out of logs at INFO level.
 4. Add `assistant pause` and `assistant resume`. Pause stops all writes and leaves sync running.
 
+**5c. Changed 2026-12-12, while building (agreed with you before the build):**
+
+- One scheduled task, "Email assistant", runs `pythonw -m assistant service run` at your logon, as you (logon type InteractiveToken, no stored password), with no time limit (`PT0S`; the default stops a task after 72 hours) and one instance at a time. Starting before logon was ruled out: S4U has no network and no access to encrypted files (the token cache), and the alternative stores your Windows password. So "reboots and resumes" means after you log on.
+- `assistant service run` is a small supervisor: it starts llama-server from `ASSISTANT_LLAMA_SERVER_COMMAND` (unless it already answers, or the setting is empty), waits up to 5 minutes for it, then starts `assistant -v run` and `assistant web`, and restarts any that exits (2 s, then doubling up to 15 min; reset after 10 minutes up). Every child is in a kill-on-close Windows job, so ending the task ends them all. `assistant service install | uninstall | start | stop` manage the task.
+- Logs: one file per program under `data/logs/` (`service.log`, `llama-server.log`, `runner.log`, `web.log`), written only by the supervisor, rotated at 5 MB with 5 kept. The runner logs at INFO; library loggers that print request URLs or sign-in details (httpx, httpcore, msal) are held at WARNING. A test runs full cycles at INFO and fails on any subject, body or task title in a log line.
+- Pause covers Microsoft 365 writes only (drafts into Outlook, To Do). Sync, triage, check-off, research and local drafts go on, and their writes go out on the first cycle after `assistant resume`. It is enforced twice: the runner checks it before each cycle's writes, and the Graph client refuses any write while paused, before fetching a token. The flag is in SQLite (schema v8, `app_state`), so the runner, the page and the CLI agree; Health and `/api/summary` show it, and the run line starts with `PAUSED (writes held)`.
+- Only one `assistant run` polls at a time (`data/run.lock`); a second exits with a message.
+- Claude Code may not run `assistant service` or `assistant resume` (`.claude/settings.json`); `assistant pause` only stops writes.
+
 **Done when**
 
 - [x] Rating a draft from its task page takes one click and counts toward the same metric as `eval rate`. *5a, covered by fixture tests (`test_rating_a_draft_takes_one_click_and_counts_for_eval_rate`); not yet confirmed on the work machine.*
@@ -496,9 +505,9 @@ Phase 5 makes the tool something you live in: a local page for review that also 
 - [x] The Eval page shows every target with its value, sample size and pass or fail. *5a, covered by fixture tests; extract shows "not measured" (no extract eval yet).*
 - [x] A request from another origin, or with a missing or wrong form token, is refused, even on 127.0.0.1. *5a, covered by fixture tests (`tests/test_web_security.py`), including DNS-rebinding host names.*
 - [x] Nothing listens on a non-loopback address. *5a: `assistant web` always binds 127.0.0.1 and has no host option (`test_web_command_binds_to_loopback_only`).*
-- [ ] A task completed on your phone in To Do closes locally within one poll cycle. *5b, covered by fixture tests (`test_a_task_completed_in_todo_closes_within_one_poll_cycle` and `tests/test_todo.py`); confirm on the work machine with `ASSISTANT_TODO_SYNC=true`.*
-- [ ] The machine reboots and the full loop resumes without manual steps.
-- [ ] The health page shows a clear error when llama-server is down, and the queue drains after it returns. *5a part done, covered by fixture tests (`test_health_shows_llama_server_down_and_the_queue_drains_after`); stays open for the unattended service in 5c.*
+- [x] A task completed on your phone in To Do closes locally within one poll cycle. *5b, covered by fixture tests (`test_a_task_completed_in_todo_closes_within_one_poll_cycle` and `tests/test_todo.py`); confirmed on the work machine 2026-12-12.*
+- [ ] The machine reboots and the full loop resumes without manual steps (after you log on; see 5c notes). *5c, supervisor and task definition covered by tests (`tests/test_service.py`); confirm on the work machine after `assistant service install`.*
+- [ ] The health page shows a clear error when llama-server is down, and the queue drains after it returns. *5a part done, covered by fixture tests (`test_health_shows_llama_server_down_and_the_queue_drains_after`); stays open for the unattended service in 5c. 5c: the service restarts a llama-server it started if it exits; confirm on the work machine.*
 
 ## Eval harness and model selection
 
@@ -576,7 +585,7 @@ Inbound mail is attacker-controlled text, so safety rests on what the code is ab
 
 **Kill switch**
 
-`assistant pause` stops draft and To Do writes at once. Revoking the app's consent in Entra cuts all access.
+`assistant pause` stops draft and To Do writes at once (enforced in the Graph client, before any token is fetched). `assistant service stop` stops everything. Revoking the app's consent in Entra cuts all access.
 
 ## Running on the work machine
 
@@ -590,9 +599,10 @@ run and read there. This section replaces docs/HANDOFF.md.
   built and running with all three sources; its research-comparison item is optional,
   deferred 2026-12-12 (two pairs so far; rerun `eval research --generate N` once more
   conversations have research, and rate them on the review page).
-- Phase 5a (review page with built-in evaluation) is built on branch `phase-5a-review-page`,
-  schema v6. Stop `assistant run` before upgrading; the first command after it migrates the
-  database. Start the page with `assistant web`.
+- Phase 5a (review page with built-in evaluation) and 5b (To Do sync, on, list `Assistant`)
+  are merged and running. Phase 5c (service, pause) is built on branch `phase-5c-service`,
+  schema v8. Stop `assistant run` before upgrading; the first command after it migrates the
+  database.
 - Production model: Qwen3.5-9B Q4_K_M, `{"enable_thinking": false}`. `llm-check`: 20/20 on
   every stage, first attempt.
 - Delegated Graph permissions with admin consent: User.Read, Mail.Read, Mail.ReadWrite,

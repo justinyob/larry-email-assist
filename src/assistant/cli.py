@@ -5,17 +5,20 @@ from __future__ import annotations
 import json
 import logging
 import random
-from collections.abc import Iterator
+import sys
+import threading
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated, Literal
 
 import httpx
 import typer
 
-from assistant import actions, taskview
+from assistant import actions, schedtask, taskview
 from assistant.config import (
     ConfigError,
     Settings,
@@ -83,7 +86,7 @@ from assistant.evals.run import (
 )
 from assistant.graph.allowlist import ForbiddenGraphRequest, no_owned_drafts, no_owned_todo
 from assistant.graph.auth import Authenticator, AuthError, build_token_cache, scopes_for
-from assistant.graph.client import GraphClient, GraphError, GraphUser, get_me
+from assistant.graph.client import GraphClient, GraphError, GraphUser, get_me, never_paused
 from assistant.graph.drafts import GraphDrafts
 from assistant.graph.mail import GraphMailSource, GraphProtocolError
 from assistant.graph.search import GraphSearch
@@ -101,6 +104,14 @@ from assistant.pipeline.runner import CycleResult, Runner
 from assistant.pipeline.sync import sync_all
 from assistant.pipeline.todo import TodoProcessor, TodoRunResult
 from assistant.pipeline.triage import TriageProcessor
+from assistant.runlock import AlreadyRunning, RunLock
+from assistant.service import (
+    ChildSpec,
+    Supervisor,
+    assistant_children,
+    configure_service_logging,
+)
+from assistant.winjob import KillOnCloseJob
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -112,6 +123,11 @@ eval_app = typer.Typer(
     no_args_is_help=True, help="Label your mail, rate drafts, and measure triage and check-off."
 )
 app.add_typer(eval_app, name="eval")
+service_app = typer.Typer(
+    no_args_is_help=True,
+    help="Run llama-server, the poller and the review page unattended, started at your logon.",
+)
+app.add_typer(service_app, name="service")
 
 # Errors that stop a command with a message instead of a traceback.
 GRAPH_ERRORS = (
@@ -125,6 +141,9 @@ GRAPH_ERRORS = (
 )
 
 
+QUIET_LOGGERS = ("httpx", "httpcore", "msal", "urllib3", "uvicorn.access")
+
+
 @app.callback()
 def main(
     verbose: Annotated[bool, typer.Option("--verbose", "-v", help="INFO logging.")] = False,
@@ -133,6 +152,10 @@ def main(
         level=logging.INFO if verbose else logging.WARNING,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # At INFO these libraries log every request URL (message ids, delta and search links) and
+    # sign-in details. The tool's own INFO lines carry ids, counts and error types only.
+    for noisy in QUIET_LOGGERS:
+        logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
 def _settings() -> Settings:
@@ -331,6 +354,7 @@ def _session(
         auth.token_silent,
         is_owned_draft=store.owns_draft if store is not None else no_owned_drafts,
         is_owned_todo=store.owns_todo if store is not None else no_owned_todo,
+        writes_paused=store.writes_paused if store is not None else never_paused,
     )
     try:
         me = get_me(graph)
@@ -392,7 +416,8 @@ def _print_cycle(result: CycleResult) -> None:
     removed = sum(r.removed for r in result.sync)
     t = result.triage
     line = (
-        f"[{stamp}] sync: {new} new, {removed} removed"
+        f"[{stamp}] {'PAUSED (writes held); ' if result.writes_paused else ''}"
+        f"sync: {new} new, {removed} removed"
         f"{' (FAILED: ' + result.sync_error + ')' if result.sync_error else ''}; "
         f"triage: {t.triaged} by model, {t.prefiltered} by rule, {t.tasks_created} task(s)"
     )
@@ -502,6 +527,17 @@ def run(
     """Sync, triage, extract tasks, check off answered ones and draft replies, every poll
     interval."""
     settings = _settings()
+    lock = RunLock(settings.run_lock_path)
+    try:
+        lock.acquire()
+    except AlreadyRunning:
+        typer.secho(
+            "Another `assistant run` is already polling (the service, or another window). "
+            "Stop it first.",
+            fg="red",
+            err=True,
+        )
+        raise typer.Exit(1) from None
     store = Store.open(settings.db_path)
     try:
         with _session(settings, device_code=device_code, store=store) as session:
@@ -567,6 +603,8 @@ def run(
                     if settings.todo_sync
                     else "To Do: off (ASSISTANT_TODO_SYNC=false)."
                 )
+                if (since := store.writes_paused_since()) is not None:
+                    typer.echo(f"Writes paused since {since} (`assistant resume` to resume).")
                 if not once:
                     typer.echo(f"Polling every {settings.poll_interval_s} s. Ctrl+C to stop.")
                 runner_.run(
@@ -584,6 +622,39 @@ def run(
         raise _fail(exc) from exc
     finally:
         store.close()
+        lock.release()
+
+
+@app.command()
+def pause() -> None:
+    """Stop every Microsoft 365 write at once (drafts into Outlook, To Do). Sync, triage,
+    check-off and local drafts go on; their writes wait for `assistant resume`."""
+    settings = _settings()
+    store = Store.open(settings.db_path)
+    try:
+        since = store.pause_writes()
+    finally:
+        store.close()
+    typer.echo(
+        f"Writes paused (since {since}). Nothing is written to Outlook or To Do until "
+        "`assistant resume`."
+    )
+
+
+@app.command()
+def resume() -> None:
+    """Resume Microsoft 365 writes after `assistant pause`; held writes go out next cycle."""
+    settings = _settings()
+    store = Store.open(settings.db_path)
+    try:
+        was = store.resume_writes()
+    finally:
+        store.close()
+    typer.echo(
+        "Writes resumed; held writes go out on the next cycle."
+        if was
+        else "Writes were not paused."
+    )
 
 
 @app.command()
@@ -870,6 +941,118 @@ def web(
         server_header=False,
         log_level="warning",
     )
+
+
+# -- service (Phase 5c) ---------------------------------------------------------------------
+
+
+def _windows_only() -> None:
+    if sys.platform != "win32":
+        typer.secho("The service uses Windows Task Scheduler; run it on Windows.", fg="red")
+        raise typer.Exit(1)
+
+
+@service_app.command("run")
+def service_run() -> None:
+    """Start llama-server (if configured), then the poller and the review page, and keep them
+    running until stopped. The scheduled task runs this with no window; logs: data/logs/."""
+    settings = _settings()
+    configure_service_logging(settings.logs_dir)
+    probe = httpx.Client(timeout=5.0)
+
+    def llama_healthy() -> bool:
+        try:
+            return probe.get(f"{settings.llm_base_url.rstrip('/')}/health").status_code == 200
+        except httpx.TransportError:
+            return False
+
+    job = KillOnCloseJob() if sys.platform == "win32" else None
+    supervisor = Supervisor(
+        assistant_children(),
+        settings.logs_dir,
+        llama=(
+            ChildSpec("llama-server", settings.llama_server_command)
+            if settings.llama_server_command
+            else None
+        ),
+        llama_healthy=llama_healthy,
+        job=job,
+    )
+    stop = threading.Event()
+    typer.echo(f"Service running; logs in {settings.logs_dir}. Ctrl+C to stop.")
+    try:
+        supervisor.run(stop)
+    except KeyboardInterrupt:
+        stop.set()
+    finally:
+        probe.close()
+
+
+@service_app.command("install")
+def service_install(
+    print_only: Annotated[
+        bool, typer.Option("--print", help="Print the task definition; install nothing.")
+    ] = False,
+) -> None:
+    """Create the scheduled task that runs `assistant service run` at your logon, as you."""
+    settings = _settings()
+    try:
+        xml = schedtask.task_xml(
+            user=schedtask.current_user(),
+            pythonw=schedtask.windowless_python(),
+            workdir=Path.cwd(),
+        )
+    except schedtask.ServiceError as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(1) from exc
+    if print_only:
+        typer.echo(xml)
+        return
+    _windows_only()
+    if not settings.llama_server_command:
+        typer.echo(
+            "Note: ASSISTANT_LLAMA_SERVER_COMMAND is empty, so llama-server is not started "
+            "for you; start it yourself after logon."
+        )
+    try:
+        schedtask.install(settings.data_dir / "service-task.xml", xml)
+    except schedtask.ServiceError as exc:
+        typer.secho(f"Could not create the task: {exc}", fg="red", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(
+        f"Scheduled task {schedtask.TASK_NAME!r} created: it starts at your next logon. "
+        "Start it now with `assistant service start`."
+    )
+
+
+@service_app.command("uninstall")
+def service_uninstall() -> None:
+    """Remove the scheduled task (stop it first with `assistant service stop`)."""
+    _windows_only()
+    _task_call(schedtask.uninstall, f"Scheduled task {schedtask.TASK_NAME!r} removed.")
+
+
+@service_app.command("start")
+def service_start() -> None:
+    """Start the scheduled task now, without logging off and on."""
+    _windows_only()
+    _task_call(schedtask.start, "Started. Logs: data/logs/.")
+
+
+@service_app.command("stop")
+def service_stop() -> None:
+    """Stop the scheduled task and everything it started (e.g. before `git pull`)."""
+    _windows_only()
+    _task_call(schedtask.stop, "Stopped.")
+
+
+def _task_call(action: Callable[[], None], done_message: str) -> None:
+    try:
+        action()
+    except schedtask.ServiceError as exc:
+        typer.secho(str(exc), fg="red", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(done_message)
 
 
 # -- eval ------------------------------------------------------------------------------------
