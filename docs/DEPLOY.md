@@ -501,7 +501,10 @@ Leave `assistant run` polling, then check these as they happen:
   that it isn't reported as `edited by you` when you haven't touched it.** The tool decides
   "edited" from the draft's `changeKey`, and Outlook could change that on its own.
 - **Your edits:** edit a draft in Outlook and leave it. When that thread gets a follow-up,
-  `tasks` shows `edited by you (no longer updated)` and your text stays as you left it.
+  `tasks` shows `edited by you (no longer updated)` and your text stays as you left it. A new
+  request in that thread gets no draft of its own meanwhile (one draft per thread): `tasks`
+  shows it as `waiting on your edited draft #N`. Send the edited draft, or delete it and run
+  `assistant redraft <id>`.
 - **Deleting:** delete a draft and wait for a follow-up in that thread. `tasks` then shows
   `deleted in Outlook`. `uv run assistant redraft <id>` gets a new one.
 - **Sending:** send one draft from Outlook. Within a cycle or two the `run` line shows

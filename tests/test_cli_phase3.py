@@ -192,6 +192,39 @@ def test_tasks_shows_deleted_and_failed_drafts(
     assert other.id != task.id
 
 
+def test_tasks_shows_a_new_task_waiting_on_your_edited_draft(
+    db: Store, fakes: tuple[FakeGraph, FakeModel]
+) -> None:
+    """A new reply task in a thread whose draft you edited gets no draft of its own (one live
+    draft per thread, and an edited one is never updated). `tasks` says so, with the way out."""
+    graph, _ = fakes
+    first = with_task(db)
+    drafted(db, graph)
+    (fake,) = graph.drafts.values()
+    fake.touch()  # you edit the draft in Outlook
+
+    row = store_mail(db, mail(subject="RE: Q3", conversation_id="conv-1", hours_ago=2))
+    db.commit_triage(
+        row.id,
+        status="done",
+        category="needs_reply",
+        triage_json={},
+        tasks=[NewTask("Send the regional split", "", "reply", "Alex", None, None)],
+    )
+    drafted(db, graph)  # the edit is noticed; no second draft in the thread
+    new = next(t for t in db.tasks_in_conversation("conv-1") if t.id != first.id)
+    assert db.blocked_by_edited_draft() == {new.id: 1}
+    assert len(graph.drafts) == 1
+
+    output = runner.invoke(cli.app, ["tasks"]).output
+    assert (
+        "draft: waiting on your edited draft #1 in this thread; send it, or delete it and run "
+        f"`assistant redraft {new.id}`"
+    ) in output
+    assert "draft: #1 in Outlook, edited by you (no longer updated)" in output  # the first task
+    assert "1 task(s) get no draft while your edited draft in their thread stays unsent." in output
+
+
 # -- redraft ---------------------------------------------------------------------------------
 
 

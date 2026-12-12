@@ -1276,6 +1276,21 @@ class Store:
         ).fetchall()
         return [TaskRow.from_row(row) for row in rows]
 
+    def blocked_by_edited_draft(self) -> dict[int, int]:
+        """Draftable tasks that wait on a draft you edited: task id -> that draft's id.
+
+        A thread has one live draft, and a draft you edited is never updated, so a new reply
+        task in its thread gets no draft until you send or delete the edited one.
+        """
+        rows = self.conn.execute(
+            f"""
+            SELECT t.id AS task_id, d.id AS draft_id
+            FROM tasks t JOIN drafts d ON d.conversation_id = t.conversation_id
+            WHERE {_DRAFTABLE_SQL} AND d.status IN ({_LIVE_SQL}) AND d.user_edited = 1
+            """  # noqa: S608 - fixed SQL only
+        ).fetchall()
+        return {r["task_id"]: r["draft_id"] for r in rows}
+
     def draft_queue(self) -> list[str]:
         """Conversations with draftable tasks and no live draft, oldest request first."""
         rows = self.conn.execute(
