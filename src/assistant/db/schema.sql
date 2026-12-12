@@ -1,4 +1,4 @@
--- Assistant state. Schema version 6 (PRAGMA user_version); see MIGRATIONS in store.py.
+-- Assistant state. Schema version 7 (PRAGMA user_version); see MIGRATIONS in store.py.
 -- Every pipeline stage reads its work queue from a status column, so a crash resumes cleanly.
 -- Applied by store.apply_schema(); safe to run more than once.
 
@@ -53,18 +53,36 @@ CREATE TABLE IF NOT EXISTS tasks (
   status                  TEXT NOT NULL DEFAULT 'open',  -- open | drafted | done | dismissed
   resolved_by_message_id  TEXT,
   resolution_note         TEXT,
-  todo_task_id            TEXT,
+  todo_task_id            TEXT,            -- Phase 5b: the mirrored To Do task's id
   created_at              TEXT NOT NULL,
   updated_at              TEXT NOT NULL,
   redraft_requested       INTEGER NOT NULL DEFAULT 0, -- v4: `assistant redraft` or
                                            -- `run --retry-errors` asked for a new draft
   research_status         TEXT,            -- v5, Phase 4: NULL not researched yet | done
                                            -- | skipped (no lookup needed) | error
-  closed_via              TEXT,            -- v6: reply | hand | bulk; NULL while active
-  closed_at               TEXT             -- v6: when it was closed; NULL while active
+  closed_via              TEXT,            -- v6: reply | hand | bulk | todo (v7); NULL
+                                           -- while active
+  closed_at               TEXT,            -- v6: when it was closed; NULL while active
+  todo_list_id            TEXT,            -- v7, Phase 5b: To Do list of todo_task_id
+  todo_state              TEXT,            -- v7: NULL not mirrored | creating (a POST may
+                                           -- have been sent) | synced | removed (deleted or
+                                           -- moved in To Do; never recreated) | failed
+  todo_status             TEXT,            -- v7: To Do status last pushed or seen
+                                           -- (notStarted, completed, ...)
+  todo_note               TEXT             -- v7: why the last To Do write failed
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_conv ON tasks(conversation_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_todo ON tasks(todo_task_id)
+  WHERE todo_task_id IS NOT NULL;
+
+-- The To Do list tasks are mirrored to (Phase 5b, v7), found by name, and its delta link.
+CREATE TABLE IF NOT EXISTS todo_lists (
+  list_id       TEXT PRIMARY KEY,
+  display_name  TEXT NOT NULL,
+  delta_link    TEXT,
+  synced_at     TEXT
+);
 
 -- One reply draft per conversation (v4), covering every open reply task in it (draft_tasks).
 -- task_id is the first task covered, kept from v3. A draft is live while creating, created or

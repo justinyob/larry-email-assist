@@ -23,7 +23,7 @@ from typing import Any, Literal, NamedTuple, Self
 
 from assistant.mailbox import EmailAddress, Folder, MailMessage
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # Statements that take a database from version N-1 to N. Version 1 is the Phase 0 schema.
 MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -95,6 +95,20 @@ WHERE conversation_id IS NULL""",
   ELSE 'hand' END
 WHERE status IN ('done', 'dismissed')""",
     ),
+    7: (
+        "ALTER TABLE tasks ADD COLUMN todo_list_id TEXT",
+        "ALTER TABLE tasks ADD COLUMN todo_state TEXT",
+        "ALTER TABLE tasks ADD COLUMN todo_status TEXT",
+        "ALTER TABLE tasks ADD COLUMN todo_note TEXT",
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_todo ON tasks(todo_task_id) "
+        "WHERE todo_task_id IS NOT NULL",
+        """CREATE TABLE IF NOT EXISTS todo_lists (
+  list_id       TEXT PRIMARY KEY,
+  display_name  TEXT NOT NULL,
+  delta_link    TEXT,
+  synced_at     TEXT
+)""",
+    ),
 }
 
 Direction = Literal["in", "out"]
@@ -108,7 +122,10 @@ DraftStatus = Literal["creating", "created", "stale", "sent", "abandoned", "fail
 LIVE_DRAFT_STATUSES: tuple[DraftStatus, ...] = ("creating", "created", "stale")
 REPLY_TASK_KINDS: tuple[str, ...] = ("reply", "both")
 ResearchStatus = Literal["done", "skipped", "error"]
-ClosedVia = Literal["reply", "hand", "bulk"]
+ClosedVia = Literal["reply", "hand", "bulk", "todo"]
+TodoState = Literal["creating", "synced", "removed", "failed"]
+TODO_COMPLETED = "completed"
+TODO_NOT_STARTED = "notStarted"
 SourceType = Literal["message", "chat", "file"]
 
 
@@ -283,6 +300,15 @@ class TaskRow:
     resolved_by_message_id: str | None = None
     closed_via: ClosedVia | None = None
     closed_at: str | None = None
+    todo_task_id: str | None = None
+    todo_list_id: str | None = None
+    todo_state: TodoState | None = None
+    todo_status: str | None = None
+    todo_note: str | None = None
+
+    @property
+    def active(self) -> bool:
+        return self.status in ACTIVE_TASK_STATUSES
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> TaskRow:
@@ -303,6 +329,11 @@ class TaskRow:
             resolved_by_message_id=row["resolved_by_message_id"],
             closed_via=row["closed_via"],
             closed_at=row["closed_at"],
+            todo_task_id=row["todo_task_id"],
+            todo_list_id=row["todo_list_id"],
+            todo_state=row["todo_state"],
+            todo_status=row["todo_status"],
+            todo_note=row["todo_note"],
         )
 
 
@@ -959,10 +990,12 @@ class Store:
             (f"task {status} by hand before the draft reached Outlook", now, *task_ids),
         )
 
-    def reopen_task(self, task_id: int) -> tuple[TaskRow, ResolutionRow | None]:
+    def reopen_task(
+        self, task_id: int, *, how: str = "by hand"
+    ) -> tuple[TaskRow, ResolutionRow | None]:
         """Reopen a done or dismissed task. Returns the task and, if a sent reply had closed it
         automatically, that resolution (now marked reopened). Raises TaskNotFound or
-        TaskStateError."""
+        TaskStateError. `how` goes into the note, e.g. "in To Do"."""
         now = utc_now_iso()
         resolution: ResolutionRow | None = None
         with self.transaction() as conn:
@@ -989,7 +1022,7 @@ class Store:
                 WHERE id = ?
                 """,
                 (
-                    append_note(row["resolution_note"], f"[{now[:10]}] reopened by hand"),
+                    append_note(row["resolution_note"], f"[{now[:10]}] reopened {how}"),
                     now,
                     task_id,
                 ),
@@ -1973,6 +2006,164 @@ class Store:
             tuple(hit_ids),
         ).rowcount
 
+    # -- To Do mirror (Phase 5b) -------------------------------------------------------------
+    #
+    # Each active task gets one To Do task in the list named by ASSISTANT_TODO_LIST. The state
+    # is per task: creating is written before the POST, so a crash leaves a marker the next
+    # pull resolves (the To Do task carries externalId assistant-task-<id>). todo_status is the
+    # To Do status last pushed or seen, so a change made in To Do is told apart from our own.
+
+    def set_todo_list(self, list_id: str, display_name: str) -> None:
+        self.conn.execute(
+            "INSERT INTO todo_lists (list_id, display_name) VALUES (?, ?) "
+            "ON CONFLICT(list_id) DO UPDATE SET display_name = excluded.display_name",
+            (list_id, display_name),
+        )
+
+    def todo_delta_link(self, list_id: str) -> str | None:
+        row = self.conn.execute(
+            "SELECT delta_link FROM todo_lists WHERE list_id = ?", (list_id,)
+        ).fetchone()
+        return None if row is None else row["delta_link"]
+
+    def set_todo_delta_link(self, list_id: str, delta_link: str | None) -> None:
+        self.conn.execute(
+            "UPDATE todo_lists SET delta_link = ?, synced_at = ? WHERE list_id = ?",
+            (delta_link, utc_now_iso(), list_id),
+        )
+
+    def todo_lists(self) -> list[tuple[str, str, str | None]]:
+        """(list id, name, last sync) of every list used so far."""
+        rows = self.conn.execute(
+            "SELECT list_id, display_name, synced_at FROM todo_lists ORDER BY synced_at"
+        ).fetchall()
+        return [(r["list_id"], r["display_name"], r["synced_at"]) for r in rows]
+
+    def owns_todo(self, list_id: str, todo_task_id: str | None = None) -> bool:
+        """The Graph allow-list asks this before a To Do write: the list must be the one this
+        tool syncs, and a PATCH must target a task it created there."""
+        if (
+            self.conn.execute("SELECT 1 FROM todo_lists WHERE list_id = ?", (list_id,)).fetchone()
+            is None
+        ):
+            return False
+        if todo_task_id is None:
+            return True
+        return (
+            self.conn.execute(
+                "SELECT 1 FROM tasks WHERE todo_task_id = ? AND todo_list_id = ?",
+                (todo_task_id, list_id),
+            ).fetchone()
+            is not None
+        )
+
+    def task_by_todo_id(self, todo_task_id: str) -> TaskRow | None:
+        row = self.conn.execute(
+            "SELECT * FROM tasks WHERE todo_task_id = ?", (todo_task_id,)
+        ).fetchone()
+        return None if row is None else TaskRow.from_row(row)
+
+    def todo_to_create(self) -> list[TaskRow]:
+        """Active tasks with no To Do task yet, or whose create may not have happened."""
+        rows = self.conn.execute(
+            f"SELECT * FROM tasks WHERE status IN ({_ACTIVE_SQL}) "  # noqa: S608
+            "AND (todo_state IS NULL OR todo_state = 'creating') ORDER BY id"
+        ).fetchall()
+        return [TaskRow.from_row(r) for r in rows]
+
+    def todo_to_update(self) -> list[TaskRow]:
+        """Mirrored tasks whose To Do status no longer matches: closed here but not completed
+        there, or active here but completed there."""
+        rows = self.conn.execute(
+            f"""
+            SELECT * FROM tasks WHERE todo_state = 'synced' AND (
+              (status IN ({_ACTIVE_SQL}) AND todo_status = '{TODO_COMPLETED}')
+              OR (status NOT IN ({_ACTIVE_SQL}) AND COALESCE(todo_status, '') != '{TODO_COMPLETED}')
+            ) ORDER BY id
+            """  # noqa: S608 - fixed constants only
+        ).fetchall()
+        return [TaskRow.from_row(r) for r in rows]
+
+    def begin_todo_create(self, task_id: int, list_id: str) -> bool:
+        """Mark a task `creating` before its POST. False if it is no longer due one."""
+        return bool(
+            self.conn.execute(
+                "UPDATE tasks SET todo_state = 'creating', todo_list_id = ?, todo_note = NULL "
+                "WHERE id = ? AND (todo_state IS NULL OR todo_state = 'creating')",
+                (list_id, task_id),
+            ).rowcount
+        )
+
+    def record_todo_task(self, task_id: int, list_id: str, todo_task_id: str, status: str) -> bool:
+        """The To Do task exists (just created, or found again after a crash)."""
+        return bool(
+            self.conn.execute(
+                "UPDATE tasks SET todo_state = 'synced', todo_list_id = ?, todo_task_id = ?, "
+                "todo_status = ?, todo_note = NULL "
+                "WHERE id = ? AND (todo_state IS NULL OR todo_state = 'creating')",
+                (list_id, todo_task_id, status, task_id),
+            ).rowcount
+        )
+
+    def todo_failed(self, task_id: int, note: str) -> None:
+        self.conn.execute(
+            "UPDATE tasks SET todo_state = 'failed', todo_note = ? WHERE id = ?",
+            (note, task_id),
+        )
+
+    def todo_removed(self, task_id: int) -> None:
+        """Deleted or moved in To Do: left alone here, and never recreated."""
+        self.conn.execute(
+            "UPDATE tasks SET todo_state = 'removed', todo_note = NULL WHERE id = ?", (task_id,)
+        )
+
+    def set_todo_status(self, task_id: int, status: str) -> None:
+        self.conn.execute(
+            "UPDATE tasks SET todo_status = ?, todo_note = NULL WHERE id = ?", (status, task_id)
+        )
+
+    def complete_from_todo(self, task_id: int, status: str) -> bool:
+        """You completed the task in To Do: close it here as done, in one transaction with the
+        status seen. Its local-only draft is dropped, as with `done`. False if it was not
+        active."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT status, resolution_note FROM tasks WHERE id = ?", (task_id,)
+            ).fetchone()
+            if row is None or row["status"] not in ACTIVE_TASK_STATUSES:
+                conn.execute("UPDATE tasks SET todo_status = ? WHERE id = ?", (status, task_id))
+                return False
+            conn.execute(
+                """
+                UPDATE tasks SET status = 'done', closed_via = 'todo', closed_at = ?,
+                                 updated_at = ?, todo_status = ?, resolution_note = ?
+                WHERE id = ?
+                """,
+                (
+                    now,
+                    now,
+                    status,
+                    append_note(row["resolution_note"], f"[{now[:10]}] completed in To Do"),
+                    task_id,
+                ),
+            )
+            self._drop_local_drafts([task_id], "done", now)
+        return True
+
+    def requeue_todo_errors(self) -> int:
+        """`run --retry-errors`: failed To Do writes are tried again."""
+        return (
+            self.conn.execute(
+                "UPDATE tasks SET todo_state = NULL WHERE todo_state = 'failed' "
+                "AND todo_task_id IS NULL"
+            ).rowcount
+            + self.conn.execute(
+                "UPDATE tasks SET todo_state = 'synced' WHERE todo_state = 'failed' "
+                "AND todo_task_id IS NOT NULL"
+            ).rowcount
+        )
+
     # -- review page and evaluation (Phase 5a) -----------------------------------------------
 
     def live_draft_by_graph_id(self, graph_draft_id: str) -> Draft | None:
@@ -2167,6 +2358,7 @@ _COUNTABLE = frozenset(
         ("tasks", "status"),
         ("tasks", "research_status"),
         ("drafts", "status"),
+        ("tasks", "todo_state"),
     }
 )
 

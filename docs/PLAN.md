@@ -466,6 +466,21 @@ Phase 5 makes the tool something you live in: a local page for review that also 
 3. Complete the To Do task when the local task closes.
 4. Read completions made in To Do back into the local task on each poll.
 
+**5b. Changed 2026-12-12, while building (agreed with you before the build):**
+
+- Opt-in: `ASSISTANT_TODO_SYNC=false` by default. Turned on, the next sign-in also asks for `Tasks.ReadWrite`, and each `run` cycle mirrors tasks to the list named by `ASSISTANT_TODO_LIST` (default `Assistant`).
+- You create the list in To Do yourself; the tool only finds it by name (`GET /me/todo/lists`). Creating lists is not on CLAUDE.md's write list. A missing list skips the step and the run line says so.
+- The allow-list is narrower than CLAUDE.md requires: a To Do task may be created only in that list, and updated only if this tool created it (`Store.owns_todo`, like `owns_draft` for drafts). The two reads added are the list listing and the task delta for a list.
+- Each cycle reads To Do right after mail sync (so a task you completed on your phone closes before it is drafted) and writes at the end. Reading uses the task delta with `$expand=linkedResources`.
+- What goes to To Do: the task title, a short text body (requester, question, detail, task number), the due date, and a link to the message in Outlook with `externalId` `assistant-task-<id>`. Never the mail body. The due date is sent as noon UTC, which is the same calendar day everywhere from UTC-11 to UTC+11.
+- Only tasks active while sync is on are mirrored; closed ones never go to To Do.
+- Completed in To Do: the task is closed here as done, `closed_via='todo'`, and its local-only draft is dropped as with `done`. Un-completed in To Do: reopened here, with no eval label (the resolve eval only counts reopens of check-off closures you make here). Deleted or moved to another list in To Do: left alone here and never recreated.
+- Closed here (by you, by check-off or in bulk): the To Do task is completed. Reopened here: set back to not started.
+- Schema v7: `tasks.todo_list_id`, `todo_state` (creating, synced, removed, failed), `todo_status` (the To Do status last pushed or seen, so the tool's own changes are not read back as yours) and `todo_note`, and a `todo_lists` table with the delta link. `closed_via` gains `todo`.
+- Crash safety: `todo_state='creating'` is stored before the POST. A task left `creating` is created again only after a full read of the list in the same run, which adopts it by `externalId` if the POST had gone through.
+- Failures: a 4xx on one task marks it failed (shown on its task page) until `run --retry-errors`; any other Graph or network error stops the step until the next cycle.
+- Not documented on Microsoft Learn and handled defensively: `@removed` entries in a To Do task delta, and an expired To Do delta token (410 or `syncStateNotFound` reads the list again). To Do ids are assumed to fit the allow-list's id pattern; widen it only if a live run shows otherwise.
+
 **5c. Build: service**
 
 1. Start `llama-server` first, then the runner, then the web app.
@@ -481,7 +496,7 @@ Phase 5 makes the tool something you live in: a local page for review that also 
 - [x] The Eval page shows every target with its value, sample size and pass or fail. *5a, covered by fixture tests; extract shows "not measured" (no extract eval yet).*
 - [x] A request from another origin, or with a missing or wrong form token, is refused, even on 127.0.0.1. *5a, covered by fixture tests (`tests/test_web_security.py`), including DNS-rebinding host names.*
 - [x] Nothing listens on a non-loopback address. *5a: `assistant web` always binds 127.0.0.1 and has no host option (`test_web_command_binds_to_loopback_only`).*
-- [ ] A task completed on your phone in To Do closes locally within one poll cycle.
+- [ ] A task completed on your phone in To Do closes locally within one poll cycle. *5b, covered by fixture tests (`test_a_task_completed_in_todo_closes_within_one_poll_cycle` and `tests/test_todo.py`); confirm on the work machine with `ASSISTANT_TODO_SYNC=true`.*
 - [ ] The machine reboots and the full loop resumes without manual steps.
 - [ ] The health page shows a clear error when llama-server is down, and the queue drains after it returns. *5a part done, covered by fixture tests (`test_health_shows_llama_server_down_and_the_queue_drains_after`); stays open for the unattended service in 5c.*
 
@@ -618,13 +633,13 @@ run and read there. This section replaces docs/HANDOFF.md.
 
 ## Open decisions
 
-Seven choices are still open. The first two block Phase 0.
+Three choices are still open.
 
 - [x] Graph approval from IT, or the Outlook COM fallback. **Decided 2026-12-05: Graph. IT approved the app registration and the scopes in the access table above.**
 - [x] Operating system of the work machine, which decides the service wrapper and whether COM is available. **Decided 2026-12-05: Windows (Task Scheduler for the Phase 5 service).**
 - [x] Reply or reply-all as the default for drafts. **Decided 2026-12-06: reply-all. Every draft is created with `createReplyAll`, whatever the number of recipients.**
 - [ ] Backfill window for the first sync. Default is 14 days.
-- [ ] Tasks mirrored to Microsoft To Do, or kept local only.
+- [x] Tasks mirrored to Microsoft To Do, or kept local only. **Decided 2026-12-12: mirrored, opt-in (`ASSISTANT_TODO_SYNC`), to a list you create named `Assistant`.**
 - [ ] Retention period for stored message bodies. Default is 90 days.
 - [ ] Teams chats as a task source in a later phase, beyond research.
 

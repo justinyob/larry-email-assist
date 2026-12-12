@@ -81,12 +81,13 @@ from assistant.evals.run import (
     write_report,
     write_resolve_report,
 )
-from assistant.graph.allowlist import ForbiddenGraphRequest, no_owned_drafts
+from assistant.graph.allowlist import ForbiddenGraphRequest, no_owned_drafts, no_owned_todo
 from assistant.graph.auth import Authenticator, AuthError, build_token_cache, scopes_for
 from assistant.graph.client import GraphClient, GraphError, GraphUser, get_me
 from assistant.graph.drafts import GraphDrafts
 from assistant.graph.mail import GraphMailSource, GraphProtocolError
 from assistant.graph.search import GraphSearch
+from assistant.graph.todo import GraphTodo
 from assistant.llm.check import BenchReport, CheckReport, run_bench, run_llm_check
 from assistant.llm.client import LLMCallFailed, LLMClient, LLMUnavailable
 from assistant.llm.schemas import STAGES, Category, Stage, Verdict
@@ -98,6 +99,7 @@ from assistant.pipeline.research import ResearchProcessor
 from assistant.pipeline.resolve import ResolveProcessor
 from assistant.pipeline.runner import CycleResult, Runner
 from assistant.pipeline.sync import sync_all
+from assistant.pipeline.todo import TodoProcessor, TodoRunResult
 from assistant.pipeline.triage import TriageProcessor
 
 app = typer.Typer(
@@ -166,7 +168,7 @@ def whoami(
             tenant_id,
             client_id,
             token_cache=cache,
-            scopes=scopes_for(settings.research_sources),
+            scopes=scopes_for(settings.research_sources, todo=settings.todo_sync),
         )
         auth.token(interactive=True, device_code=device_code, echo=typer.echo)
         graph = GraphClient(auth.token_silent)
@@ -319,12 +321,16 @@ def _session(
         settings.token_cache_path, allow_plaintext=settings.allow_plaintext_token_cache
     )
     auth = Authenticator(
-        tenant_id, client_id, token_cache=cache, scopes=scopes_for(settings.research_sources)
+        tenant_id,
+        client_id,
+        token_cache=cache,
+        scopes=scopes_for(settings.research_sources, todo=settings.todo_sync),
     )
     auth.token(interactive=True, device_code=device_code, echo=typer.echo)
     graph = GraphClient(
         auth.token_silent,
         is_owned_draft=store.owns_draft if store is not None else no_owned_drafts,
+        is_owned_todo=store.owns_todo if store is not None else no_owned_todo,
     )
     try:
         me = get_me(graph)
@@ -432,9 +438,35 @@ def _print_cycle(result: CycleResult) -> None:
                 line += f", {count} {label}"
         if d.graph_error:
             line += f" (Outlook unreachable: {d.graph_error})"
+    line += _todo_line(result.todo_pull, result.todo_push)
     if t.paused or r.paused or (d is not None and d.paused) or (rs is not None and rs.paused):
         line += "; PAUSED: llama-server not ready, messages stay pending"
     typer.echo(line)
+
+
+def _todo_line(pull: TodoRunResult | None, push: TodoRunResult | None) -> str:
+    """The To Do part of the `run` line: counts and error types only."""
+    if pull is None or push is None:
+        return ""
+    if pull.list_missing or push.list_missing:
+        return "; To Do: list not found (create it in To Do, named as ASSISTANT_TODO_LIST)"
+    line = (
+        f"; To Do: {push.created} new, {push.updated} updated, "
+        f"{pull.completed_here} completed there"
+    )
+    for count, label in (
+        (pull.reopened_here, "reopened there"),
+        (pull.removed + push.removed, "deleted there"),
+        (pull.adopted, "recovered"),
+        (push.errors, "error(s)"),
+        (push.requeued, "re-queued"),
+    ):
+        if count:
+            line += f", {count} {label}"
+    for step, res in (("read", pull), ("write", push)):
+        if res.graph_error:
+            line += f" ({step} stopped: {res.graph_error})"
+    return line
 
 
 @app.command()
@@ -512,6 +544,11 @@ def run(
                     resolver=ResolveProcessor(store, llm),
                     drafter=drafter,
                     researcher=researcher,
+                    todo=(
+                        TodoProcessor(store, GraphTodo(session.graph), settings.todo_list)
+                        if settings.todo_sync
+                        else None
+                    ),
                     owner=session.owner,
                     backfill_days=settings.backfill_days,
                 )
@@ -524,6 +561,11 @@ def run(
                     f"Research: {', '.join(settings.research_sources)}."
                     if settings.research_sources
                     else "Research: off (ASSISTANT_RESEARCH_SOURCES is empty)."
+                )
+                typer.echo(
+                    f"To Do: list {settings.todo_list!r}."
+                    if settings.todo_sync
+                    else "To Do: off (ASSISTANT_TODO_SYNC=false)."
                 )
                 if not once:
                     typer.echo(f"Polling every {settings.poll_interval_s} s. Ctrl+C to stop.")
@@ -586,6 +628,8 @@ def tasks(
             )
         elif t.id in drafts:
             typer.echo(f"       draft: {taskview.draft_state(drafts[t.id], t.id)}")
+        if (todo := taskview.todo_state(t)) is not None:
+            typer.echo(f"       todo: {todo}")
         if item.web_link:
             typer.echo(f"       {item.web_link}")
     failed_drafts = {

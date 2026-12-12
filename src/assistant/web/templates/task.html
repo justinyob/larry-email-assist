@@ -20,6 +20,7 @@
   &middot; <a href="{{ safe_link(source.web_link) }}" target="_blank" rel="noopener noreferrer">Open in Outlook</a>
   {% endif %}
 </p>
+{% if todo_line %}<p class="muted">{{ todo_line }}</p>{% endif %}
 {% if task.question_text %}<p><strong>Question:</strong> {{ task.question_text }}</p>{% endif %}
 {% if task.detail %}<p><strong>Detail:</strong> {{ task.detail }}</p>{% endif %}
 {% if task.resolution_note %}<pre class="notes">{{ task.resolution_note }}</pre>{% endif %}

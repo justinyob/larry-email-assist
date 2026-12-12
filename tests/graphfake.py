@@ -52,6 +52,32 @@ Override = Callable[[httpx.Request], httpx.Response | None]
 QUOTE_MARK = "divRplyFwdMsg"
 
 
+TODO_LIST_ID = "AAMkTodoListAssistant="
+TODO_ROOT = "https://graph.microsoft.com/v1.0/me/todo/lists"
+
+
+@dataclass
+class FakeTodoTask:
+    """A To Do task as the fake service holds it. `version` orders changes for delta."""
+
+    id: str
+    list_id: str
+    payload: dict[str, Any]
+    status: str = "notStarted"
+    version: int = 0
+    deleted: bool = False
+
+    def json(self) -> dict[str, Any]:
+        if self.deleted:
+            return {"id": self.id, "@removed": {"reason": "deleted"}}
+        data = {k: v for k, v in self.payload.items() if k != "linkedResources"}
+        links = [
+            {"id": f"lr-{self.id}-{i}", **link}
+            for i, link in enumerate(self.payload.get("linkedResources", []))
+        ]
+        return {**data, "id": self.id, "status": self.status, "linkedResources": links}
+
+
 @dataclass
 class FakeDraft:
     id: str
@@ -124,6 +150,12 @@ class FakeGraph:
         self.searches: dict[tuple[str, str], str | int] = {}
         # message id -> message JSON, for GET /me/messages/{id} (e.g. a mail search hit).
         self.message_json: dict[str, dict[str, Any]] = {}
+        # Phase 5b To Do: list id -> name, tasks by id, a clock that orders their changes.
+        self.todo_lists: dict[str, str] = {TODO_LIST_ID: "Assistant"}
+        self.todo_tasks: dict[str, FakeTodoTask] = {}
+        self.todo_clock = 0
+        self.todo_page_size = 50
+        self.todo_expired_tokens: set[str] = set()
 
     def fixture(self, name: str) -> Any:
         return relative_dates(load_fixture(name), self.now)
@@ -148,6 +180,8 @@ class FakeGraph:
             return self._list_drafts(params)
         if (m := re.fullmatch(r"/v1\.0/me/messages/([^/]+)", path)) and m.group(1) in self.drafts:
             return self._get_draft(m.group(1))
+        if path.startswith("/v1.0/me/todo/"):
+            return self._todo_get(path, params)
         if path == "/v1.0/me":
             return httpx.Response(200, json=ME)
         if path == "/v1.0/me/mailFolders/drafts":
@@ -213,7 +247,101 @@ class FakeGraph:
             if r.url.path == "/v1.0/search/query"
         ]
 
+    # -- To Do (Phase 5b) --------------------------------------------------------------------
+
+    def _todo_tick(self, task: FakeTodoTask) -> None:
+        self.todo_clock += 1
+        task.version = self.todo_clock
+
+    def _todo_get(self, path: str, params: httpx.QueryParams) -> httpx.Response:
+        if path == "/v1.0/me/todo/lists":
+            value = [
+                {"id": i, "displayName": n, "wellknownListName": "none"}
+                for i, n in self.todo_lists.items()
+            ]
+            return httpx.Response(200, json={"value": value})
+        m = re.fullmatch(r"/v1\.0/me/todo/lists/([^/]+)/tasks/delta", path)
+        assert m is not None, f"unexpected To Do read: {path}"
+        list_id = m.group(1)
+        if list_id not in self.todo_lists:
+            return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+        token = params.get("$deltatoken")
+        if token is not None and token in self.todo_expired_tokens:
+            return httpx.Response(410, json={"error": {"code": "syncStateNotFound"}})
+        if token is None and "$skiptoken" not in params:
+            assert params.get("$expand") == "linkedResources", "externalId needs the expansion"
+        # $skiptoken encodes "since,offset,until"; $deltatoken the clock it was issued at.
+        if skip := params.get("$skiptoken"):
+            since, offset, until = (int(x) for x in skip.split("."))
+        else:
+            since, offset, until = (int(token) if token else -1), 0, self.todo_clock
+        changed = sorted(
+            (
+                t
+                for t in self.todo_tasks.values()
+                if t.list_id == list_id
+                and since < t.version <= until
+                and not (since < 0 and t.deleted)
+            ),
+            key=lambda t: t.version,
+        )
+        page = changed[offset : offset + self.todo_page_size]
+        body: dict[str, Any] = {"value": [t.json() for t in page]}
+        base = f"{TODO_ROOT}/{list_id}/tasks/delta"
+        if offset + self.todo_page_size < len(changed):
+            body["@odata.nextLink"] = (
+                f"{base}?$skiptoken={since}.{offset + self.todo_page_size}.{until}"
+            )
+        else:
+            body["@odata.deltaLink"] = f"{base}?$deltatoken={until}"
+        return httpx.Response(200, json=body)
+
+    def _todo_write(self, request: httpx.Request, path: str) -> httpx.Response | None:
+        if request.method == "POST" and (
+            m := re.fullmatch(r"/v1\.0/me/todo/lists/([^/]+)/tasks", path)
+        ):
+            body = json.loads(request.content)
+            assert set(body) <= {"title", "body", "dueDateTime", "linkedResources"}, body
+            assert body["body"]["contentType"] == "text"
+            task = FakeTodoTask(
+                id=f"AAkTodoTask{len(self.todo_tasks) + 1:03d}=", list_id=m.group(1), payload=body
+            )
+            self._todo_tick(task)
+            self.todo_tasks[task.id] = task
+            return httpx.Response(201, json=task.json())
+        if request.method == "PATCH" and (
+            m := re.fullmatch(r"/v1\.0/me/todo/lists/([^/]+)/tasks/([^/]+)", path)
+        ):
+            body = json.loads(request.content)
+            assert set(body) == {"status"}, body
+            task = self.todo_tasks.get(m.group(2))
+            if task is None or task.deleted or task.list_id != m.group(1):
+                return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+            task.status = body["status"]
+            self._todo_tick(task)
+            return httpx.Response(200, json=task.json())
+        return None
+
+    def todo_set_status(self, todo_id: str, status: str) -> None:
+        """You change a task's status in To Do (on your phone)."""
+        task = self.todo_tasks[todo_id]
+        task.status = status
+        self._todo_tick(task)
+
+    def todo_delete(self, todo_id: str) -> None:
+        task = self.todo_tasks[todo_id]
+        task.deleted = True
+        self._todo_tick(task)
+
+    def todo_writes(self) -> list[httpx.Request]:
+        return [r for r in self.writes() if "/todo/" in r.url.path]
+
     def _write(self, request: httpx.Request, path: str) -> httpx.Response:
+        if (
+            path.startswith("/v1.0/me/todo/")
+            and (response := self._todo_write(request, path)) is not None
+        ):
+            return response
         if request.method == "POST" and path == "/v1.0/search/query":
             return self._search(request)
         if request.method == "POST" and (

@@ -272,6 +272,7 @@ def create_app(
             thread=thread,
             draft=draft,
             draft_line=draft_line,
+            todo_line=taskview.todo_state(task),
             draft_sha=None if draft is None else text_hash(draft.body_text),
             rateable=draft is not None and bool(draft.body_text) and draft.status != "failed",
             rating=rating,
