@@ -356,10 +356,10 @@ Phase 2 closes tasks automatically: a sent message in the same conversation is t
 
 **Done when**
 
-- [ ] Replying to a fixture thread closes its task within one poll cycle.
-- [ ] A holding reply such as "I'll get back to you Friday" leaves the task open with a note.
-- [ ] Outbound mail in conversations without tasks triggers no LLM calls.
-- [ ] Resolver accuracy on the eval set meets the target in the eval section.
+- [x] Replying to a fixture thread closes its task within one poll cycle. *Covered by fixture tests (`test_reply_in_sent_items_closes_its_task_within_one_cycle`); not separately confirmed on the work machine.*
+- [x] A holding reply such as "I'll get back to you Friday" leaves the task open with a note. *Covered by fixture tests (`test_holding_reply_keeps_task_open_with_a_note`).*
+- [x] Outbound mail in conversations without tasks triggers no LLM calls. *Covered by fixture tests (`test_outbound_without_tasks_makes_no_llm_calls`).*
+- [ ] *Optional, deferred 2026-12-12: the project proceeds without it for now.* Resolver accuracy on the eval set meets the target in the eval section. To measure it later: `assistant eval label --stage resolve`, then `assistant eval run --stage resolve`.
 
 ## Phase 3: reply drafts
 

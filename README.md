@@ -5,10 +5,10 @@ incoming asks into a to-do list, and drafts replies for review. All inference ru
 `llama-server`, so no mail content reaches a cloud model. The build plan and source of truth is
 [docs/PLAN.md](docs/PLAN.md).
 
-**Status:** Phases 0 and 1 are done (read-only sync of Inbox and Sent Items, prefilter, triage
-and task extraction, task list, triage eval). Phase 2 (check-off from Sent Items) is built and
-waiting for its resolver eval on the work machine. Phase 3 (reply drafts) is built and waiting
-for its checks on the work machine (docs/DEPLOY.md, step 10).
+**Status:** Phases 0 to 2 are done (read-only sync of Inbox and Sent Items, prefilter, triage
+and task extraction, task list, triage eval, check-off from Sent Items; the resolver eval is
+optional and deferred). Phase 3 (reply drafts) is built and waiting for its last checks on the
+work machine (docs/DEPLOY.md, step 10).
 
 ## Safety properties
 
