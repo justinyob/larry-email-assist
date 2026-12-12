@@ -506,8 +506,8 @@ Phase 5 makes the tool something you live in: a local page for review that also 
 - [x] A request from another origin, or with a missing or wrong form token, is refused, even on 127.0.0.1. *5a, covered by fixture tests (`tests/test_web_security.py`), including DNS-rebinding host names.*
 - [x] Nothing listens on a non-loopback address. *5a: `assistant web` always binds 127.0.0.1 and has no host option (`test_web_command_binds_to_loopback_only`).*
 - [x] A task completed on your phone in To Do closes locally within one poll cycle. *5b, covered by fixture tests (`test_a_task_completed_in_todo_closes_within_one_poll_cycle` and `tests/test_todo.py`); confirmed on the work machine 2026-12-12.*
-- [ ] The machine reboots and the full loop resumes without manual steps (after you log on; see 5c notes). *5c, supervisor and task definition covered by tests (`tests/test_service.py`); confirm on the work machine after `assistant service install`.*
-- [ ] The health page shows a clear error when llama-server is down, and the queue drains after it returns. *5a part done, covered by fixture tests (`test_health_shows_llama_server_down_and_the_queue_drains_after`); stays open for the unattended service in 5c. 5c: the service restarts a llama-server it started if it exits; confirm on the work machine.*
+- [x] The machine reboots and the full loop resumes without manual steps (after you log on; see 5c notes). *5c, supervisor and task definition covered by tests (`tests/test_service.py`); confirmed on the work machine 2026-12-12: after a reboot and logon the scheduled task brought back llama-server, the poller and the review page, and `/api/summary` showed fresh syncs, empty queues and no errors.*
+- [ ] The health page shows a clear error when llama-server is down, and the queue drains after it returns. *5a part done, covered by fixture tests (`test_health_shows_llama_server_down_and_the_queue_drains_after`); stays open for the unattended service in 5c. 5c: the service restarts a llama-server it started if it exits; confirmed on the work machine 2026-12-12 (llama-server ended in Task Manager came back, queues empty, no failed calls).*
 
 ## Eval harness and model selection
 
@@ -600,9 +600,10 @@ run and read there. This section replaces docs/HANDOFF.md.
   deferred 2026-12-12 (two pairs so far; rerun `eval research --generate N` once more
   conversations have research, and rate them on the review page).
 - Phase 5a (review page with built-in evaluation) and 5b (To Do sync, on, list `Assistant`)
-  are merged and running. Phase 5c (service, pause) is built on branch `phase-5c-service`,
-  schema v8. Stop `assistant run` before upgrading; the first command after it migrates the
-  database.
+  are merged and running. Phase 5c (service, pause; schema v8) is merged, and the scheduled
+  task "Email assistant" runs everything at logon (confirmed after a reboot, 2026-12-12). Phase
+  5 is done. To update: `assistant service stop`, `git pull`, `uv sync`,
+  `assistant service start`.
 - Production model: Qwen3.5-9B Q4_K_M, `{"enable_thinking": false}`. `llm-check`: 20/20 on
   every stage, first attempt.
 - Delegated Graph permissions with admin consent: User.Read, Mail.Read, Mail.ReadWrite,
