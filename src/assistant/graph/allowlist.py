@@ -8,7 +8,9 @@
 4. it fully matches one of RULES.
 
 Writes allowed by CLAUDE.md: createReply, createReplyAll, PATCH on a draft this tool created,
-To Do task create and update. `POST /search/query` is a read that happens to use POST.
+To Do task create and update. The To Do writes are narrowed further (Phase 5b): a task may be
+created only in the list this tool syncs, and updated only if this tool created it there.
+`POST /search/query` is a read that happens to use POST.
 DELETE is never allowed. Adding a write rule must also update the expected set in
 tests/test_allowlist.py, which fails otherwise.
 """
@@ -27,6 +29,8 @@ GRAPH_ROOT = f"https://{GRAPH_HOST}/{API_VERSION}"
 
 Method = Literal["GET", "POST", "PATCH"]
 DraftOwnership = Callable[[str], bool]
+# (list id, task id or None for a create) -> whether this tool may write there.
+TodoOwnership = Callable[[str, str | None], bool]
 
 # Graph ids are URL-safe base64: letters, digits, '-', '_' and '=' padding. Never '.', '/', '%'.
 _ID = r"[A-Za-z0-9_\-=]+"
@@ -68,10 +72,19 @@ class Rule:
     name: str
     is_write: bool
     owned_draft: bool = False  # PATCH allowed only if the 'draft_id' group is a draft we created
+    owned_todo: bool = False  # only in our list ('list_id'), and on a task we made ('task_id')
 
 
-def _rule(method: Method, path: str, name: str, *, write: bool, owned_draft: bool = False) -> Rule:
-    return Rule(method, re.compile(path, re.IGNORECASE), name, write, owned_draft)
+def _rule(
+    method: Method,
+    path: str,
+    name: str,
+    *,
+    write: bool,
+    owned_draft: bool = False,
+    owned_todo: bool = False,
+) -> Rule:
+    return Rule(method, re.compile(path, re.IGNORECASE), name, write, owned_draft, owned_todo)
 
 
 RULES: tuple[Rule, ...] = (
@@ -96,6 +109,9 @@ RULES: tuple[Rule, ...] = (
     ),
     _rule("GET", rf"/me/messages/{_ID}", "get message", write=False),
     _rule("POST", r"/search/query", "search query (read)", write=False),
+    # Phase 5b: find the To Do list by name, and read changes in it (completions on a phone).
+    _rule("GET", r"/me/todo/lists", "list To Do lists", write=False),
+    _rule("GET", rf"/me/todo/lists/{_ID}/tasks/delta", "To Do task delta", write=False),
     # Writes (CLAUDE.md allow-list).
     _rule("POST", rf"/me/messages/{_ID}/createReply", "createReply", write=True),
     _rule("POST", rf"/me/messages/{_ID}/createReplyAll", "createReplyAll", write=True),
@@ -106,8 +122,20 @@ RULES: tuple[Rule, ...] = (
         write=True,
         owned_draft=True,
     ),
-    _rule("POST", rf"/me/todo/lists/{_ID}/tasks", "To Do task create", write=True),
-    _rule("PATCH", rf"/me/todo/lists/{_ID}/tasks/{_ID}", "To Do task update", write=True),
+    _rule(
+        "POST",
+        rf"/me/todo/lists/(?P<list_id>{_ID})/tasks",
+        "To Do task create",
+        write=True,
+        owned_todo=True,
+    ),
+    _rule(
+        "PATCH",
+        rf"/me/todo/lists/(?P<list_id>{_ID})/tasks/(?P<task_id>{_ID})",
+        "To Do task update",
+        write=True,
+        owned_todo=True,
+    ),
 )
 
 
@@ -124,6 +152,11 @@ def no_owned_drafts(_draft_id: str) -> bool:
     return False
 
 
+def no_owned_todo(_list_id: str, _task_id: str | None) -> bool:
+    """Default To Do ownership check: owns nothing. The CLI passes `Store.owns_todo`."""
+    return False
+
+
 def _segment_name(segment: str) -> str:
     name = segment.lower()
     name = name.split("(", 1)[0]  # strip OData key syntax: messages('id') -> messages
@@ -135,6 +168,7 @@ def check_request(
     url: str,
     *,
     is_owned_draft: DraftOwnership = no_owned_drafts,
+    is_owned_todo: TodoOwnership = no_owned_todo,
 ) -> CheckedRequest:
     """Return the request to send, or raise ForbiddenGraphRequest. Never does I/O."""
 
@@ -187,6 +221,10 @@ def check_request(
             continue
         if rule.owned_draft and not is_owned_draft(match.group("draft_id")):
             raise refuse("PATCH is allowed only on a draft this tool created")
+        if rule.owned_todo:
+            groups = match.groupdict()
+            if not is_owned_todo(groups["list_id"], groups.get("task_id")):
+                raise refuse("To Do writes are allowed only on this tool's list and tasks")
         query = f"?{parts.query}" if parts.query else ""
         return CheckedRequest(
             method=verb,  # type: ignore[arg-type]  # narrowed by the check above

@@ -299,6 +299,8 @@ def test_summary_json_has_only_known_keys(web: Web, seeded: Seeded) -> None:
         "tasks",
         "drafts",
         "errors_24h",
+        "todo",
+        "todo_lists",
         "failed_calls_24h",
     }
     assert set(data["eval"]) == {

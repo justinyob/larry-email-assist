@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from assistant.db.store import Draft
+from assistant.db.store import Draft, TaskRow
 
 
 def age(received_at: datetime, now: datetime) -> str:
@@ -15,6 +15,22 @@ def age(received_at: datetime, now: datetime) -> str:
     if minutes < 48 * 60:
         return f"{minutes // 60}h"
     return f"{minutes // (60 * 24)}d"
+
+
+def todo_state(task: TaskRow) -> str | None:
+    """One line on a task's To Do mirror, or None if it has none (Phase 5b)."""
+    if task.todo_state == "synced":
+        return "in To Do" + (", completed there" if task.todo_status == "completed" else "")
+    if task.todo_state == "creating":
+        return "being written to To Do"
+    if task.todo_state == "removed":
+        return "deleted or moved in To Do (not recreated)"
+    if task.todo_state == "failed":
+        return (
+            f"To Do write failed ({task.todo_note or 'unknown error'}); retry with "
+            "`assistant run --once --retry-errors`"
+        )
+    return None
 
 
 def draft_state(draft: Draft, task_id: int) -> str:

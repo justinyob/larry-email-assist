@@ -117,6 +117,8 @@ class Health(BaseModel):
     research: dict[str, int]
     tasks: dict[str, int]
     drafts: dict[str, int]
+    todo: dict[str, int]  # tasks by To Do mirror state (Phase 5b); empty while sync is off
+    todo_lists: list[SyncInfo]  # the To Do list(s) used, by id, with the last read
     errors_24h: list[ErrorCount]
     failed_calls_24h: int
 
@@ -592,6 +594,11 @@ def health(store: Store, llm_server_ok: bool, llm_server_url: str, now: datetime
         research=store.count_by("tasks", "research_status"),
         tasks=store.count_by("tasks", "status"),
         drafts=store.count_by("drafts", "status"),
+        todo={k: v for k, v in store.count_by("tasks", "todo_state").items() if k != "none"},
+        todo_lists=[
+            SyncInfo(folder=list_id, last_sync_at=synced)
+            for list_id, _name, synced in store.todo_lists()
+        ],
         errors_24h=errors,
         failed_calls_24h=sum(e.count for e in errors),
     )

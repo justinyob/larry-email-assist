@@ -125,6 +125,12 @@ class Settings(BaseSettings):
     # next sign-in ask for consent to its permission, which may need your admin.
     research_sources: Annotated[list[ResearchSource], NoDecode] = Field(default_factory=list)
 
+    # Microsoft To Do mirror (Phase 5b). Off: nothing goes to To Do. On: each open task gets a
+    # To Do task in the list named below, which you create in To Do yourself; completing it
+    # there closes the task here. Adds Tasks.ReadWrite to the next sign-in.
+    todo_sync: bool = False
+    todo_list: str = Field(default="Assistant", min_length=1, max_length=255)
+
     # Review page (Phase 5a), `assistant web`. Always on 127.0.0.1; only the port is set here.
     web_port: int = Field(default=8765, ge=1024, le=65535)
 

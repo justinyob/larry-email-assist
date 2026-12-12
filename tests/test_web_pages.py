@@ -257,3 +257,27 @@ def test_source_click_is_recorded_and_goes_only_to_its_https_link(web: Web, seed
 
 def test_unknown_task_is_404(web: Web, seeded: Seeded) -> None:
     assert web.client.get("/tasks/9999").status_code == 404
+
+
+def test_task_page_and_health_show_the_todo_mirror(web: Web, seeded: Seeded) -> None:
+    """Phase 5b: where each task stands in To Do; Health counts by state, no mail text."""
+    assert "To Do" not in web.client.get(f"/tasks/{seeded.reply_task.id}").text
+    store = web.store()
+    try:
+        store.set_todo_list("AAMkTodoList=", "Assistant")
+        store.begin_todo_create(seeded.reply_task.id, "AAMkTodoList=")
+        store.record_todo_task(seeded.reply_task.id, "AAMkTodoList=", "AAkTodo1=", "notStarted")
+        store.begin_todo_create(seeded.action_task.id, "AAMkTodoList=")
+        store.todo_failed(seeded.action_task.id, "HTTP 400 invalidRequest")
+        store.set_todo_delta_link("AAMkTodoList=", "https://graph.microsoft.com/x")
+    finally:
+        store.close()
+
+    assert "in To Do" in web.client.get(f"/tasks/{seeded.reply_task.id}").text
+    failed = web.client.get(f"/tasks/{seeded.action_task.id}").text
+    assert "To Do write failed (HTTP 400 invalidRequest)" in failed
+    health = web.client.get("/health").text
+    assert "failed 1, synced 1; list read 20" in health
+    summary = web.client.get("/api/summary").json()["health"]
+    assert summary["todo"] == {"synced": 1, "failed": 1}
+    assert [t["folder"] for t in summary["todo_lists"]] == ["AAMkTodoList="]

@@ -18,6 +18,8 @@ MSG = "AAMkAGI2THVSAAA="
 LIST = "AAMkADIyAAAhrbPWAAA="
 TASK = "AAkALgAAAAAAHYQDEapmEc2byACqAC-EWg0AsUnr9F1aBEuAAA="
 OWNED_DRAFT = "AAMkAGownedDraft="
+OTHER_LIST = "AAMkADIyAAAotherLst="
+OTHER_TASK = "AAkALgAAAAotherTask="
 
 # Every request the Done-when checklist names, plus variants that a naive check would miss.
 FORBIDDEN: list[tuple[str, str]] = [
@@ -82,6 +84,13 @@ FORBIDDEN: list[tuple[str, str]] = [
     # Writes that are not on the CLAUDE.md list (yet).
     ("POST", "/me/messages"),
     ("POST", "/me/todo/lists"),
+    ("PATCH", f"/me/todo/lists/{LIST}"),
+    # To Do writes outside this tool's list, or on a task it did not create (Phase 5b).
+    ("POST", f"/me/todo/lists/{OTHER_LIST}/tasks"),
+    ("PATCH", f"/me/todo/lists/{OTHER_LIST}/tasks/{TASK}"),
+    ("PATCH", f"/me/todo/lists/{LIST}/tasks/{OTHER_TASK}"),
+    ("POST", f"/me/todo/lists/{LIST}/tasks/{TASK}/linkedResources"),
+    ("POST", f"/me/todo/lists/{LIST}/tasks/delta"),
     ("PATCH", "/me/mailboxSettings"),
     ("POST", "/me/events"),
     ("POST", f"/me/messages/{MSG}/attachments"),
@@ -121,6 +130,14 @@ ALLOWED: list[tuple[str, str]] = [
     ("PATCH", f"/me/messages/{OWNED_DRAFT}"),
     ("POST", f"/me/todo/lists/{LIST}/tasks"),
     ("PATCH", f"/me/todo/lists/{LIST}/tasks/{TASK}"),
+    # Phase 5b reads, with link shapes from Microsoft Learn (todotask-delta), checked 2026-12-12.
+    ("GET", "/me/todo/lists?$select=id,displayName"),
+    ("GET", f"/me/todo/lists/{LIST}/tasks/delta?$select=id,status&$expand=linkedResources"),
+    (
+        "GET",
+        "https://graph.microsoft.com/v1.0/me/todo/lists/gDbc8U7HGwADDZocJgAAAA==/tasks/delta"
+        "?$deltatoken=w0vf2jHg2mBXU-I2AK0FSWl0dopNtG8u5YoM",
+    ),
 ]
 
 
@@ -128,15 +145,19 @@ def owned(draft_id: str) -> bool:
     return draft_id == OWNED_DRAFT
 
 
+def owned_todo(list_id: str, task_id: str | None) -> bool:
+    return list_id == LIST and task_id in (None, TASK)
+
+
 @pytest.mark.parametrize(("method", "url"), FORBIDDEN)
 def test_forbidden_requests_are_refused(method: str, url: str) -> None:
     with pytest.raises(ForbiddenGraphRequest):
-        check_request(method, url, is_owned_draft=owned)
+        check_request(method, url, is_owned_draft=owned, is_owned_todo=owned_todo)
 
 
 @pytest.mark.parametrize(("method", "url"), ALLOWED)
 def test_allowed_requests_pass(method: str, url: str) -> None:
-    checked = check_request(method, url, is_owned_draft=owned)
+    checked = check_request(method, url, is_owned_draft=owned, is_owned_todo=owned_todo)
     assert checked.url.startswith(GRAPH_ROOT + "/")
 
 

@@ -32,6 +32,11 @@ work machine (docs/DEPLOY.md, step 10).
   `Host` (DNS rebinding). Every action is a POST that needs a same-origin `Origin` header and a
   form token tied to the session cookie; GET changes nothing. Pages run no script, escape all
   mail text, follow only https links from mail and search, and can't be framed or cached.
+- Phase 5b's To Do sync is off until `ASSISTANT_TODO_SYNC=true`, which adds `Tasks.ReadWrite`
+  to the next sign-in. It creates tasks only in the list you made (by name, default
+  `Assistant`) and updates only tasks it created there; it never creates lists or deletes
+  anything. What it sends: task title, requester, question, detail, due date and an Outlook
+  link, never the mail body.
 
 ## Setup
 
@@ -247,6 +252,22 @@ curl -s http://127.0.0.1:8765/api/summary   # counts and metrics only, as JSON
   tool.
 - The page and `assistant run` share the database (WAL, 5 s busy timeout). Each request opens
   its own connection and every write is one short transaction.
+
+Phase 5b, To Do sync (opt-in). Create a list in Microsoft To Do named `Assistant` (or set
+`ASSISTANT_TODO_LIST`), set `ASSISTANT_TODO_SYNC=true`, run `uv run assistant whoami` once to
+consent to `Tasks.ReadWrite`, then `assistant run` as usual:
+
+- Each open task gets one To Do task: its title, a short body (who asked, the question, the
+  detail), the due date and a link to the message in Outlook. Tasks already closed are not
+  copied.
+- Complete it on your phone and the task is closed here as done on the next cycle; un-complete
+  it and it is reopened. Delete it in To Do and the task is left as it is here, and is never
+  copied again.
+- Close a task here (Done, Dismiss, or check-off from Sent Items) and it is completed in To Do;
+  reopen it and it goes back to not started.
+- The run line adds `To Do: N new, N updated, N completed there`, plus any errors. A task whose
+  To Do write was refused shows why on its task page; `run --retry-errors` tries again. Health
+  and `/api/summary` count tasks by To Do state.
 
 ## Development
 

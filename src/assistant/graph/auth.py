@@ -44,9 +44,16 @@ RESEARCH_SCOPES: dict[str, tuple[str, ...]] = {
 }
 
 
-def scopes_for(research_sources: Sequence[str] = ()) -> tuple[str, ...]:
-    """The scopes to ask for: the Phase 3 set plus those the research sources need."""
+# Phase 5b: To Do mirror, only when ASSISTANT_TODO_SYNC is on.
+TODO_SCOPES: tuple[str, ...] = ("Tasks.ReadWrite",)
+
+
+def scopes_for(research_sources: Sequence[str] = (), *, todo: bool = False) -> tuple[str, ...]:
+    """The scopes to ask for: the Phase 3 set, plus those the research sources need, plus
+    Tasks.ReadWrite when To Do sync is on."""
     extra = [scope for source in research_sources for scope in RESEARCH_SCOPES[source]]
+    if todo:
+        extra.extend(TODO_SCOPES)
     return tuple(dict.fromkeys((*SCOPES, *extra)))
 
 

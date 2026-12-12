@@ -30,6 +30,7 @@ Triage, check-off, research and drafts wait, and their queues below drain once i
   <tr><td>Research</td><td>{{ counts(h.research) }}</td></tr>
   <tr><td>Tasks</td><td>{{ counts(h.tasks) }}</td></tr>
   <tr><td>Drafts</td><td>{{ counts(h.drafts) }}</td></tr>
+  <tr><td>To Do</td><td>{% if h.todo or h.todo_lists %}{{ counts(h.todo) }}{% for l in h.todo_lists %}; list read {{ l.last_sync_at or "never" }}{% endfor %}{% else %}off or not used yet{% endif %}</td></tr>
 </table>
 
 <h2>Model-call errors, last 24 hours ({{ h.failed_calls_24h }})</h2>

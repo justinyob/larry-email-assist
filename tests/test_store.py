@@ -83,8 +83,19 @@ CREATE TABLE research_hits (
 """
 
 
+def downgrade_to_v6(conn: sqlite3.Connection) -> None:
+    """Undo the v7 changes: the To Do columns and todo_lists."""
+    conn.executescript(
+        "DROP INDEX idx_tasks_todo; DROP TABLE todo_lists;"
+        "ALTER TABLE tasks DROP COLUMN todo_list_id; ALTER TABLE tasks DROP COLUMN todo_state;"
+        "ALTER TABLE tasks DROP COLUMN todo_status; ALTER TABLE tasks DROP COLUMN todo_note;"
+        "PRAGMA user_version = 6;"
+    )
+
+
 def downgrade_to_v5(conn: sqlite3.Connection) -> None:
     """Undo the v6 changes: closed_via, closed_at, sent_overlap and clicked_at."""
+    downgrade_to_v6(conn)
     conn.executescript(
         "ALTER TABLE tasks DROP COLUMN closed_via; ALTER TABLE tasks DROP COLUMN closed_at;"
         "ALTER TABLE drafts DROP COLUMN sent_overlap;"
@@ -270,7 +281,7 @@ def test_version_5_database_gains_eval_columns_and_backfills_closed_via(tmp_path
     store.close()
 
     store = Store.open(path)
-    assert schema_version(store.conn) == SCHEMA_VERSION == 6
+    assert schema_version(store.conn) == SCHEMA_VERSION
     assert "sent_overlap" in columns(store.conn, "drafts")
     assert "clicked_at" in columns(store.conn, "research_hits")
     got = {
@@ -283,6 +294,38 @@ def test_version_5_database_gains_eval_columns_and_backfills_closed_via(tmp_path
         c.id: ("hand", True),
         d.id: (None, False),
     }
+    store.close()
+
+
+def test_version_6_database_gains_todo_columns(tmp_path: Path) -> None:
+    """A Phase 5a database (as on the work machine) gains the To Do columns and table; tasks
+    already there are not mirrored (todo_state NULL)."""
+    from assistant.db.store import NewTask
+    from tests.builders import mail, store_mail
+
+    path = tmp_path / "v6.db"
+    store = Store.open(path)
+    row = store_mail(store, mail(subject="Keep me", conversation_id="conv-T"))
+    store.commit_triage(
+        row.id,
+        status="done",
+        category="needs_reply",
+        triage_json={},
+        tasks=[NewTask("Reply", "", "reply", "", None, None)],
+    )
+    (task,) = store.tasks_in_conversation("conv-T")
+    downgrade_to_v6(store.conn)
+    store.close()
+
+    store = Store.open(path)
+    assert schema_version(store.conn) == SCHEMA_VERSION == 7
+    assert {"todo_list_id", "todo_state", "todo_status", "todo_note"} <= columns(
+        store.conn, "tasks"
+    )
+    assert "todo_lists" in table_names(store.conn)
+    migrated = store.get_task(task.id)
+    assert migrated is not None and migrated.todo_state is None
+    assert [t.id for t in store.todo_to_create()] == [task.id]
     store.close()
 
 
