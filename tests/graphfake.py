@@ -255,6 +255,8 @@ class FakeGraph:
 
     def _todo_get(self, path: str, params: httpx.QueryParams) -> httpx.Response:
         if path == "/v1.0/me/todo/lists":
+            if params:  # the live service refused $select here with 400 (2026-12-12)
+                return httpx.Response(400, json={"error": {"code": "invalidRequest"}})
             value = [
                 {"id": i, "displayName": n, "wellknownListName": "none"}
                 for i, n in self.todo_lists.items()
