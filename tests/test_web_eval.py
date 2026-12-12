@@ -291,6 +291,9 @@ def test_summary_json_has_only_known_keys(web: Web, seeded: Seeded) -> None:
     assert set(data["health"]) == {
         "llm_server_ok",
         "writes_paused_since",
+        "retention_days",
+        "last_purge_at",
+        "last_purge",
         "llm_server_url",
         "sync",
         "queues",

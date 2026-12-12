@@ -456,6 +456,7 @@ def create_app(
                 llm_server_ok=health_check(),
                 llm_server_url=settings.llm_base_url,
                 now=now(),
+                retention_days=settings.retention_days,
             )
 
     @app.get("/health", response_class=HTMLResponse)

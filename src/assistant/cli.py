@@ -104,6 +104,8 @@ from assistant.pipeline.runner import CycleResult, Runner
 from assistant.pipeline.sync import sync_all
 from assistant.pipeline.todo import TodoProcessor, TodoRunResult
 from assistant.pipeline.triage import TriageProcessor
+from assistant.retention import EvalSetUnreadable, Retention
+from assistant.retention import purge as purge_mail_text
 from assistant.runlock import AlreadyRunning, RunLock
 from assistant.service import (
     ChildSpec,
@@ -464,6 +466,11 @@ def _print_cycle(result: CycleResult) -> None:
         if d.graph_error:
             line += f" (Outlook unreachable: {d.graph_error})"
     line += _todo_line(result.todo_pull, result.todo_push)
+    if (p := result.purged) is not None:
+        line += (
+            f"; purged: {p.messages} message(s), {p.drafts} draft(s), "
+            f"{p.research_hits} research hit(s)"
+        )
     if t.paused or r.paused or (d is not None and d.paused) or (rs is not None and rs.paused):
         line += "; PAUSED: llama-server not ready, messages stay pending"
     typer.echo(line)
@@ -580,6 +587,7 @@ def run(
                     resolver=ResolveProcessor(store, llm),
                     drafter=drafter,
                     researcher=researcher,
+                    retention=Retention(store, settings.evalset_dir, settings.retention_days),
                     todo=(
                         TodoProcessor(store, GraphTodo(session.graph), settings.todo_list)
                         if settings.todo_sync
@@ -623,6 +631,39 @@ def run(
     finally:
         store.close()
         lock.release()
+
+
+@app.command()
+def purge(
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Only count what would be purged.")
+    ] = False,
+) -> None:
+    """Empty mail text older than ASSISTANT_RETENTION_DAYS now (`assistant run` also does this
+    once a day). Prints counts only. The eval set and threads with open work are kept."""
+    settings = _settings()
+    if settings.retention_days == 0:
+        typer.echo("Retention is off (ASSISTANT_RETENTION_DAYS=0): nothing is purged.")
+        return
+    store = Store.open(settings.db_path)
+    try:
+        counts = purge_mail_text(
+            store,
+            settings.evalset_dir,
+            settings.retention_days,
+            datetime.now(UTC),
+            dry_run=dry_run,
+        )
+    except EvalSetUnreadable as exc:
+        typer.secho(f"Purge skipped: the eval set could not be read ({exc}).", fg="red", err=True)
+        raise typer.Exit(1) from exc
+    finally:
+        store.close()
+    verb = "Would purge" if dry_run else "Purged"
+    typer.echo(
+        f"{verb} mail text older than {settings.retention_days} days: {counts.messages} "
+        f"message(s), {counts.drafts} draft(s), {counts.research_hits} research hit(s)."
+    )
 
 
 @app.command()

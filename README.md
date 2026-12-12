@@ -300,6 +300,22 @@ uv run assistant resume                  # held writes go out on the next cycle
   exits with a message.
 - To update the code: `assistant service stop`, `git pull`, `uv sync`, `assistant service start`.
 
+Retention (decided 2026-12-12):
+
+```sh
+uv run assistant purge --dry-run         # counts of what would be purged now
+uv run assistant purge                   # purge now (`assistant run` also does it once a day)
+```
+
+- Mail text older than `ASSISTANT_RETENTION_DAYS` (default 90; 0 keeps everything) is emptied:
+  message bodies, the text and quote of drafts that have ended, and the research snippets and
+  texts of tasks closed that long ago. Subjects, the task list and all counts stay.
+- Kept: every message in the eval set (so `eval run` keeps measuring the same cases) and every
+  message of a thread with an open task or a live draft.
+- Deleted text is zeroed in the database file (SQLite `secure_delete`), and the write-ahead log
+  is emptied after each purge. Only the local copy is purged; the mail stays in Outlook.
+- Health and `/api/summary` show the setting, the last purge and its counts.
+
 ## Development
 
 ```sh

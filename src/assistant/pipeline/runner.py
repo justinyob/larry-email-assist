@@ -24,7 +24,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
-from assistant.db.store import Store
+from assistant.db.store import PurgeCounts, Store
 from assistant.graph.client import GraphError
 from assistant.graph.mail import GraphProtocolError
 from assistant.mailbox import DeltaReset, MailSource
@@ -35,6 +35,7 @@ from assistant.pipeline.resolve import ResolveProcessor, ResolveRunResult
 from assistant.pipeline.sync import FolderSyncResult, sync_all
 from assistant.pipeline.todo import TodoProcessor, TodoRunResult
 from assistant.pipeline.triage import TriageProcessor, TriageRunResult
+from assistant.retention import Retention
 
 log = logging.getLogger(__name__)
 
@@ -50,6 +51,7 @@ class CycleResult:
     todo_pull: TodoRunResult | None = None  # None when To Do sync is off
     todo_push: TodoRunResult | None = None
     writes_paused: bool = False  # `assistant pause`: no Outlook or To Do writes this cycle
+    purged: PurgeCounts | None = None  # the daily retention purge, when it ran this cycle
 
 
 class Runner:
@@ -64,6 +66,7 @@ class Runner:
         drafter: DraftProcessor | None = None,
         researcher: ResearchProcessor | None = None,
         todo: TodoProcessor | None = None,
+        retention: Retention | None = None,
         backfill_days: int,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
         sleep: Callable[[float], None] = time.sleep,
@@ -75,6 +78,7 @@ class Runner:
         self._drafter = drafter
         self._researcher = researcher
         self._todo = todo
+        self._retention = retention
         self._owner = owner
         self._backfill = timedelta(days=backfill_days)
         self._clock = clock
@@ -116,6 +120,7 @@ class Runner:
             todo_pull,
             todo_push,
             writes_paused=paused,
+            purged=None if self._retention is None else self._retention.maybe_run(),
         )
 
     def run(

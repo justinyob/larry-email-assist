@@ -154,6 +154,8 @@ def connect(db_path: Path | str) -> sqlite3.Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA synchronous = NORMAL")
+    # Deleted or overwritten text is zeroed in the file, not left in free space (retention).
+    conn.execute("PRAGMA secure_delete = ON")
     return conn
 
 
@@ -493,6 +495,14 @@ class Draft:
             updated_at=row["updated_at"],
             sent_overlap=row["sent_overlap"],
         )
+
+
+class PurgeCounts(NamedTuple):
+    """Rows whose mail text a purge emptied (or would, in a dry run)."""
+
+    messages: int
+    drafts: int
+    research_hits: int
 
 
 class DraftUpdate(NamedTuple):
@@ -2012,6 +2022,83 @@ class Store:
             f"UPDATE research_hits SET used = 1 WHERE id IN ({marks})",  # noqa: S608
             tuple(hit_ids),
         ).rowcount
+
+    # -- retention ----------------------------------------------------------------------------
+    #
+    # Mail text older than the retention period is emptied (''), not set to NULL: a NULL
+    # unique_body_text makes sync fetch the body again. Rows, subjects and the task list stay.
+
+    def purge_mail_text(
+        self, cutoff: str, keep_message_ids: Iterable[str], *, dry_run: bool = False
+    ) -> PurgeCounts:
+        """Empty mail text older than `cutoff` (UTC ISO), except messages in `keep_message_ids`
+        and every message of a thread with an active task or a live draft. One transaction."""
+        with self.transaction() as conn:
+            conn.execute("CREATE TEMP TABLE IF NOT EXISTS purge_keep (id TEXT PRIMARY KEY)")
+            conn.execute("DELETE FROM purge_keep")
+            conn.executemany(
+                "INSERT OR IGNORE INTO purge_keep (id) VALUES (?)",
+                ((i,) for i in keep_message_ids),
+            )
+            messages_where = f"""
+                received_at < :cutoff
+                AND (COALESCE(body_text, '') != '' OR COALESCE(unique_body_text, '') != '')
+                AND id NOT IN (SELECT id FROM purge_keep)
+                AND (conversation_id IS NULL OR conversation_id NOT IN (
+                    SELECT conversation_id FROM tasks
+                    WHERE status IN ({_ACTIVE_SQL}) AND conversation_id IS NOT NULL
+                    UNION
+                    SELECT conversation_id FROM drafts
+                    WHERE status IN ({_LIVE_SQL}) AND conversation_id IS NOT NULL))
+            """  # noqa: S608 - fixed SQL
+            drafts_where = f"""
+                status NOT IN ({_LIVE_SQL})
+                AND COALESCE(updated_at, created_at) < :cutoff
+                AND (body_text != '' OR COALESCE(quoted_html, '') != '')
+            """
+            hits_where = f"""
+                task_id IN (SELECT id FROM tasks WHERE status NOT IN ({_ACTIVE_SQL})
+                            AND COALESCE(closed_at, updated_at) < :cutoff)
+                AND (COALESCE(snippet, '') != '' OR COALESCE(body_text, '') != ''
+                     OR COALESCE(query_text, '') != '')
+            """  # noqa: S608 - fixed SQL
+            args = {"cutoff": cutoff}
+            # Fixed SQL only: the WHERE clauses above are constants; values are bound.
+            targets = (
+                ("messages", messages_where, "body_text = '', unique_body_text = ''"),
+                ("drafts", drafts_where, "body_text = '', quoted_html = NULL"),
+                (
+                    "research_hits",
+                    hits_where,
+                    "snippet = NULL, body_text = NULL, query_text = NULL",
+                ),
+            )
+            found = []
+            for table, where, clear in targets:
+                count_sql = f"SELECT COUNT(*) FROM {table} WHERE {where}"  # noqa: S608
+                found.append(int(conn.execute(count_sql, args).fetchone()[0]))
+                if not dry_run:
+                    update_sql = f"UPDATE {table} SET {clear} WHERE {where}"  # noqa: S608
+                    conn.execute(update_sql, args)
+            counts = PurgeCounts(*found)
+            conn.execute("DELETE FROM purge_keep")
+        if not dry_run:
+            # Old copies of the changed pages live in the write-ahead log until a checkpoint;
+            # TRUNCATE writes them back (zeroed by secure_delete) and empties the log file.
+            self.conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return counts
+
+    def app_value(self, key: str) -> str | None:
+        row = self.conn.execute("SELECT value FROM app_state WHERE key = ?", (key,)).fetchone()
+        return None if row is None else str(row["value"])
+
+    def set_app_value(self, key: str, value: str) -> None:
+        self.conn.execute(
+            "INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+            "updated_at = excluded.updated_at",
+            (key, value, utc_now_iso()),
+        )
 
     # -- kill switch (Phase 5c) --------------------------------------------------------------
     #

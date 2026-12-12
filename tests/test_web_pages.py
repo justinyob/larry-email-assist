@@ -292,3 +292,23 @@ def test_health_shows_when_writes_are_paused(web: Web, seeded: Seeded) -> None:
         store.close()
     assert f"Writes are paused since {since}" in web.client.get("/health").text
     assert web.client.get("/api/summary").json()["health"]["writes_paused_since"] == since
+
+
+def test_health_shows_retention_and_the_last_purge(web: Web, seeded: Seeded) -> None:
+    assert "not run yet" in web.client.get("/health").text
+    store = web.store()
+    try:
+        from assistant.db.store import PurgeCounts
+        from assistant.retention import LAST_PURGE_KEY, LastPurge
+
+        store.set_app_value(
+            LAST_PURGE_KEY, LastPurge("2026-12-12T03:00:00+00:00", PurgeCounts(3, 1, 2)).to_json()
+        )
+    finally:
+        store.close()
+    page = web.client.get("/health").text
+    assert "older than 90 days is purged daily; last 2026-12-12T03:00:00+00:00" in page
+    assert "drafts 1, messages 3, research_hits 2" in page
+    health = web.client.get("/api/summary").json()["health"]
+    assert health["retention_days"] == 90
+    assert health["last_purge"] == {"messages": 3, "drafts": 1, "research_hits": 2}
