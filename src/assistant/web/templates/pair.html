@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Which reply is better?{% endblock %}
+{% block content %}
+<h1>Which reply is better?</h1>
+<p class="muted">Two drafts for the same thread. Score each 1 (poor) to 5 (send as is, after filling placeholders).
+{% if rated %}You rated this pair already; a new score replaces it.{% endif %}</p>
+{% for t in tasks %}
+<p><strong>Task #{{ t.id }}:</strong> {{ t.title }} ({{ t.kind }}){% if t.question_text %}<br><strong>Question:</strong> {{ t.question_text }}{% endif %}</p>
+{% endfor %}
+
+<h2>Thread</h2>
+{% for m in thread %}
+<div class="message">
+  <div class="meta">{{ "You" if m.direction == "out" else (m.sender.display() if m.sender else "-") }} &middot; {{ m.received_at.astimezone().strftime("%Y-%m-%d %H:%M") }} &middot; {{ m.subject or "(no subject)" }}</div>
+  <pre>{{ m.text_for_model }}</pre>
+</div>
+{% endfor %}
+
+<form method="post" action="/eval/research/{{ pair.pair_id }}" class="pair">
+  <input type="hidden" name="token" value="{{ token }}">
+  <div class="cols">
+    <div>
+      <h2>Draft A</h2>
+      <pre class="draft">{{ draft_a }}</pre>
+      <fieldset><legend>Score A</legend>
+        {% for s in scores %}<label><input type="radio" name="score_a" value="{{ s }}" required> {{ s }}</label>{% endfor %}
+      </fieldset>
+    </div>
+    <div>
+      <h2>Draft B</h2>
+      <pre class="draft">{{ draft_b }}</pre>
+      <fieldset><legend>Score B</legend>
+        {% for s in scores %}<label><input type="radio" name="score_b" value="{{ s }}" required> {{ s }}</label>{% endfor %}
+      </fieldset>
+    </div>
+  </div>
+  <button>Save</button>
+</form>
+{% endblock %}

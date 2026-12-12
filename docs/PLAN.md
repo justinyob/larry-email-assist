@@ -450,6 +450,15 @@ Phase 5 makes the tool something you live in: a local page for review that also 
 - The page shows mail, so only you open it. Claude Code uses `/api/summary` and the `--summary` commands, which carry counts, ids and metrics only.
 - The web app and the runner share SQLite (WAL, one writer at a time, busy timeout); every web write goes through `Store` methods in a transaction.
 
+**5a. Changed 2026-12-12, while building (agreed with you before the build):**
+
+- Schema v6: `drafts.sent_overlap`, `tasks.closed_via` (reply, hand or bulk) and `tasks.closed_at`, and `research_hits.clicked_at`. The migration fills `closed_via` for tasks already closed.
+- Sent drafts have a fourth bucket, **not used**: a reply closed the task without the draft (`abandoned`), and its overlap is stored too. Check-off only counts a draft as sent when its Outlook id matches or 60% of its text survives, so "rewritten" appears only for drafts sent by id. A draft sent after its tasks were closed by hand is now matched by id, with no model call.
+- A research pair is rated with two 1-5 scores (the same record as `eval research`), not a single "which is better", on its own blind page: the task page lists sources, which would give away the research draft, so it only links there. Pairs are still made by `eval research --generate N`: two drafts need two model calls on the single server slot, too slow for a page load.
+- A source click is a small POST form that records the click and redirects to the hit's stored https link, because a GET that records something would break the POST-only rule.
+- No extract eval exists, so "labelled tasks found" shows as not measured. Dismissals are shown as a rate per week and per extraction model and prompt, not turned into triage labels: a dismissal doesn't say whether triage or extraction was wrong.
+- Schema validity and seconds per call on the Eval page come from the last seven days of production model calls (after retry; calls made while the server was unreachable are left out). Recall, precision and resolver accuracy come from the latest `eval run` report.
+
 **5b. Build: To Do sync (`graph/todo.py`)**
 
 1. Create a dedicated list such as `Assistant`.
@@ -466,15 +475,15 @@ Phase 5 makes the tool something you live in: a local page for review that also 
 
 **Done when**
 
-- [ ] Rating a draft from its task page takes one click and counts toward the same metric as `eval rate`.
-- [ ] Every sent draft records how much of its text survived, and the Eval page shows the distribution.
-- [ ] Research pairs can be rated on the page, and the Phase 4 comparison is shown there.
-- [ ] The Eval page shows every target with its value, sample size and pass or fail.
-- [ ] A request from another origin, or with a missing or wrong form token, is refused, even on 127.0.0.1.
-- [ ] Nothing listens on a non-loopback address.
+- [x] Rating a draft from its task page takes one click and counts toward the same metric as `eval rate`. *5a, covered by fixture tests (`test_rating_a_draft_takes_one_click_and_counts_for_eval_rate`); not yet confirmed on the work machine.*
+- [x] Every sent draft records how much of its text survived, and the Eval page shows the distribution. *5a, covered by fixture tests (`test_sent_and_abandoned_drafts_store_their_overlap`, `test_draft_sent_after_its_task_was_closed_by_hand_is_matched_by_id`, `test_sent_draft_buckets_and_their_distribution`). Drafts that ended before schema v6 have no overlap and are not counted.*
+- [x] Research pairs can be rated on the page, and the Phase 4 comparison is shown there. *5a, covered by fixture tests (`test_research_pair_is_rated_blind_on_the_page_and_agrees_with_eval_research`).*
+- [x] The Eval page shows every target with its value, sample size and pass or fail. *5a, covered by fixture tests; extract shows "not measured" (no extract eval yet).*
+- [x] A request from another origin, or with a missing or wrong form token, is refused, even on 127.0.0.1. *5a, covered by fixture tests (`tests/test_web_security.py`), including DNS-rebinding host names.*
+- [x] Nothing listens on a non-loopback address. *5a: `assistant web` always binds 127.0.0.1 and has no host option (`test_web_command_binds_to_loopback_only`).*
 - [ ] A task completed on your phone in To Do closes locally within one poll cycle.
 - [ ] The machine reboots and the full loop resumes without manual steps.
-- [ ] The health page shows a clear error when llama-server is down, and the queue drains after it returns.
+- [ ] The health page shows a clear error when llama-server is down, and the queue drains after it returns. *5a part done, covered by fixture tests (`test_health_shows_llama_server_down_and_the_queue_drains_after`); stays open for the unattended service in 5c.*
 
 ## Eval harness and model selection
 
@@ -564,7 +573,10 @@ run and read there. This section replaces docs/HANDOFF.md.
 
 - Phases 0 to 3 are closed (Phase 2's resolver-accuracy item optional, deferred). Phase 4 is
   built and running with all three sources; its last Done-when item waits for rated pairs
-  (`assistant eval research`).
+  (`assistant eval research`, or the review page).
+- Phase 5a (review page with built-in evaluation) is built on branch `phase-5a-review-page`,
+  schema v6. Stop `assistant run` before upgrading; the first command after it migrates the
+  database. Start the page with `assistant web`.
 - Production model: Qwen3.5-9B Q4_K_M, `{"enable_thinking": false}`. `llm-check`: 20/20 on
   every stage, first attempt.
 - Delegated Graph permissions with admin consent: User.Read, Mail.Read, Mail.ReadWrite,

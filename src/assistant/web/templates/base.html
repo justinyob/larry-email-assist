@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>{% block title %}Assistant{% endblock %}</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<nav>
+  <a href="/tasks">Tasks</a>
+  <a href="/health">Health</a>
+  <a href="/eval">Eval</a>
+</nav>
+<main>
+{% if note %}<p class="note">{{ note }}</p>{% endif %}
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

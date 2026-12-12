@@ -19,11 +19,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
-from typing import Any, Literal, Self
+from typing import Any, Literal, NamedTuple, Self
 
 from assistant.mailbox import EmailAddress, Folder, MailMessage
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # Statements that take a database from version N-1 to N. Version 1 is the Phase 0 schema.
 MIGRATIONS: dict[int, tuple[str, ...]] = {
@@ -82,6 +82,19 @@ WHERE conversation_id IS NULL""",
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_research_hits_source "
         "ON research_hits(task_id, source_type, source_id)",
     ),
+    6: (
+        "ALTER TABLE tasks ADD COLUMN closed_via TEXT",
+        "ALTER TABLE tasks ADD COLUMN closed_at TEXT",
+        "ALTER TABLE drafts ADD COLUMN sent_overlap REAL",
+        "ALTER TABLE research_hits ADD COLUMN clicked_at TEXT",
+        # How existing closed tasks were closed: a reply set resolved_by_message_id; bulk
+        # dismissals carry the note `dismiss --before` wrote; the rest were closed by hand.
+        """UPDATE tasks SET closed_at = updated_at, closed_via = CASE
+  WHEN resolved_by_message_id IS NOT NULL THEN 'reply'
+  WHEN status = 'dismissed' AND resolution_note LIKE 'dismissed in bulk%' THEN 'bulk'
+  ELSE 'hand' END
+WHERE status IN ('done', 'dismissed')""",
+    ),
 }
 
 Direction = Literal["in", "out"]
@@ -95,6 +108,7 @@ DraftStatus = Literal["creating", "created", "stale", "sent", "abandoned", "fail
 LIVE_DRAFT_STATUSES: tuple[DraftStatus, ...] = ("creating", "created", "stale")
 REPLY_TASK_KINDS: tuple[str, ...] = ("reply", "both")
 ResearchStatus = Literal["done", "skipped", "error"]
+ClosedVia = Literal["reply", "hand", "bulk"]
 SourceType = Literal["message", "chat", "file"]
 
 
@@ -267,6 +281,8 @@ class TaskRow:
     created_at: str
     updated_at: str
     resolved_by_message_id: str | None = None
+    closed_via: ClosedVia | None = None
+    closed_at: str | None = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> TaskRow:
@@ -285,6 +301,8 @@ class TaskRow:
             created_at=row["created_at"],
             updated_at=row["updated_at"],
             resolved_by_message_id=row["resolved_by_message_id"],
+            closed_via=row["closed_via"],
+            closed_at=row["closed_at"],
         )
 
 
@@ -317,6 +335,7 @@ class ResearchHitRow:
     rank: int
     used: bool
     body_text: str | None
+    clicked_at: str | None = None
 
     @classmethod
     def from_row(cls, row: sqlite3.Row) -> ResearchHitRow:
@@ -333,6 +352,7 @@ class ResearchHitRow:
             rank=row["rank"] or 0,
             used=bool(row["used"]),
             body_text=row["body_text"],
+            clicked_at=row["clicked_at"],
         )
 
 
@@ -403,6 +423,7 @@ class Draft:
     note: str | None
     created_at: str
     updated_at: str | None
+    sent_overlap: float | None = None
 
     @property
     def is_live(self) -> bool:
@@ -432,7 +453,17 @@ class Draft:
             note=row["note"],
             created_at=row["created_at"],
             updated_at=row["updated_at"],
+            sent_overlap=row["sent_overlap"],
         )
+
+
+class DraftUpdate(NamedTuple):
+    """What a sent reply does to one live draft: sent or abandoned, and how much of the
+    draft's text survived in the reply (0 to 1)."""
+
+    draft_id: int
+    status: DraftStatus
+    overlap: float
 
 
 RedraftOutcome = Literal["requested", "refresh_requested"]
@@ -844,8 +875,12 @@ class Store:
             if row["status"] not in ACTIVE_TASK_STATUSES:
                 raise TaskStateError(f"task {task_id} is already {row['status']}")
             conn.execute(
-                "UPDATE tasks SET status = ?, resolution_note = ?, updated_at = ? WHERE id = ?",
-                (status, note, now, task_id),
+                """
+                UPDATE tasks SET status = ?, resolution_note = ?, updated_at = ?,
+                                 closed_via = 'hand', closed_at = ?
+                WHERE id = ?
+                """,
+                (status, note, now, now, task_id),
             )
             self._drop_local_drafts([task_id], status, now)
         task = self.get_task(task_id)
@@ -872,10 +907,18 @@ class Store:
         return [int(r["id"]) for r in rows]
 
     def close_tasks(
-        self, task_ids: Sequence[int], status: Literal["done", "dismissed"], note: str
+        self,
+        task_ids: Sequence[int],
+        status: Literal["done", "dismissed"],
+        note: str,
+        *,
+        via: ClosedVia = "bulk",
     ) -> int:
         """Close many tasks in one transaction, like close_task. Ids that are unknown or no
-        longer active are skipped. Returns how many were closed."""
+        longer active are skipped. Returns how many were closed.
+
+        `via` is bulk by default: a bulk dismissal is clean-up, not a judgment on each task,
+        so the eval leaves it out."""
         if not task_ids:
             return 0
         now = utc_now_iso()
@@ -885,10 +928,11 @@ class Store:
                 chunk = list(task_ids[start : start + 500])
                 closed += conn.execute(
                     f"""
-                    UPDATE tasks SET status = ?, resolution_note = ?, updated_at = ?
+                    UPDATE tasks SET status = ?, resolution_note = ?, updated_at = ?,
+                                     closed_via = ?, closed_at = ?
                     WHERE id IN ({",".join("?" * len(chunk))}) AND status IN ({_ACTIVE_SQL})
                     """,  # noqa: S608 - placeholders and fixed SQL only
-                    (status, note, now, *chunk),
+                    (status, note, now, via, now, *chunk),
                 ).rowcount
                 self._drop_local_drafts(chunk, status, now)
         return closed
@@ -940,7 +984,8 @@ class Store:
             conn.execute(
                 """
                 UPDATE tasks SET status = 'open', resolved_by_message_id = NULL,
-                                 resolution_note = ?, updated_at = ?
+                                 resolution_note = ?, updated_at = ?,
+                                 closed_via = NULL, closed_at = NULL
                 WHERE id = ?
                 """,
                 (
@@ -1043,15 +1088,16 @@ class Store:
         prompt: str,
         model: str,
         note_date: str,
-        draft_updates: Sequence[tuple[int, DraftStatus]] = (),
+        draft_updates: Sequence[DraftUpdate] = (),
     ) -> ResolutionOutcome:
         """Record one verdict and apply it, in one transaction.
 
         - yes: the task becomes done, with resolved_by_message_id set.
         - partial: the task keeps its status and the note is appended.
         - no: the task is unchanged.
-        Draft updates (sent / abandoned) apply only to live drafts; a task left active whose
-        draft is gone goes back from drafted to open.
+        Draft updates (sent / abandoned) apply only to live drafts, and store how much of the
+        draft's text survived in the reply; a task left active whose draft is gone goes back
+        from drafted to open.
 
         Guarded twice: a pair already judged is not applied again, and a task that is no longer
         open or drafted (closed by hand meanwhile) keeps its status.
@@ -1076,17 +1122,17 @@ class Store:
             status: TaskStatus = row["status"]
             gone: list[int] = []
             draft_marks = ",".join("?" * len(LIVE_DRAFT_STATUSES))
-            for draft_id, draft_status in draft_updates:
+            for draft_id, draft_status, overlap in draft_updates:
                 if draft_status == "abandoned" and self._other_active_tasks(draft_id, task_id):
                     continue  # still the draft for another task in the thread
                 changed = conn.execute(
                     f"""
-                    UPDATE drafts SET status = ?, updated_at = ?
+                    UPDATE drafts SET status = ?, sent_overlap = ?, updated_at = ?
                     WHERE id = ? AND status IN ({draft_marks})
                       AND EXISTS (SELECT 1 FROM draft_tasks
                                   WHERE draft_id = drafts.id AND task_id = ?)
                     """,  # noqa: S608 - placeholders only
-                    (draft_status, now, draft_id, *LIVE_DRAFT_STATUSES, task_id),
+                    (draft_status, overlap, now, draft_id, *LIVE_DRAFT_STATUSES, task_id),
                 ).rowcount
                 if changed:
                     gone.append(draft_id)
@@ -1112,14 +1158,17 @@ class Store:
                 status = "open"
             if outcome == "unchanged" and status == row["status"]:
                 return outcome  # a `no` verdict leaves the task exactly as it was
+            closed = verdict == "yes"
             conn.execute(
                 """
                 UPDATE tasks SET status = ?, resolution_note = ?,
                                  resolved_by_message_id = COALESCE(?, resolved_by_message_id),
-                                 updated_at = ?
+                                 updated_at = ?,
+                                 closed_via = CASE WHEN ? THEN 'reply' ELSE closed_via END,
+                                 closed_at = CASE WHEN ? THEN ? ELSE closed_at END
                 WHERE id = ?
                 """,
-                (status, resolution_note, resolved_by, now, task_id),
+                (status, resolution_note, resolved_by, now, closed, closed, now, task_id),
             )
         return outcome
 
@@ -1923,6 +1972,203 @@ class Store:
             f"UPDATE research_hits SET used = 1 WHERE id IN ({marks})",  # noqa: S608
             tuple(hit_ids),
         ).rowcount
+
+    # -- review page and evaluation (Phase 5a) -----------------------------------------------
+
+    def live_draft_by_graph_id(self, graph_draft_id: str) -> Draft | None:
+        """A live draft of ours with this Outlook id. A sent message keeps its draft's
+        immutable id, so this finds the draft a sent reply came from."""
+        found = self._drafts(f"graph_draft_id = ? AND status IN ({_LIVE_SQL})", (graph_draft_id,))
+        return found[0] if found else None
+
+    def mark_draft_sent(self, draft_id: int, overlap: float) -> bool:
+        """Mark a live draft sent, with how much of its text survived. For a draft sent after
+        its tasks were closed by hand, which check-off never judges. Tasks it covered that
+        are left drafted with no live draft go back to open. False if it was not live."""
+        now = utc_now_iso()
+        with self.transaction() as conn:
+            changed = conn.execute(
+                f"UPDATE drafts SET status = 'sent', sent_overlap = ?, updated_at = ? "  # noqa: S608
+                f"WHERE id = ? AND status IN ({_LIVE_SQL})",
+                (overlap, now, draft_id),
+            ).rowcount
+            if changed:
+                self._reopen_undrafted_tasks([draft_id], now)
+        return bool(changed)
+
+    def latest_draft_for_task(self, task_id: int) -> Draft | None:
+        row = self.conn.execute(
+            "SELECT MAX(draft_id) AS draft_id FROM draft_tasks WHERE task_id = ?", (task_id,)
+        ).fetchone()
+        if row is None or row["draft_id"] is None:
+            return None
+        return self.get_draft(row["draft_id"])
+
+    def record_hit_click(self, task_id: int, hit_id: int) -> str | None:
+        """Record a click on a research source from the task page (first click wins) and
+        return its stored link, or None if the hit is not this task's."""
+        row = self.conn.execute(
+            "SELECT web_url FROM research_hits WHERE id = ? AND task_id = ?", (hit_id, task_id)
+        ).fetchone()
+        if row is None:
+            return None
+        self.conn.execute(
+            "UPDATE research_hits SET clicked_at = ? WHERE id = ? AND clicked_at IS NULL",
+            (utc_now_iso(), hit_id),
+        )
+        return row["web_url"] or ""
+
+    def all_sync_states(self) -> list[SyncState]:
+        rows = self.conn.execute("SELECT * FROM sync_state ORDER BY folder").fetchall()
+        return [SyncState(r["folder"], r["delta_link"], r["last_sync_at"]) for r in rows]
+
+    def count_by(self, table: str, column: str) -> dict[str, int]:
+        """Row counts per value of one status-like column ('none' for NULL). Only the fixed
+        pairs in _COUNTABLE are accepted, so the SQL is always constant text."""
+        if (table, column) not in _COUNTABLE:
+            raise ValueError(f"not a countable column: {table}.{column}")
+        rows = self.conn.execute(
+            f"SELECT COALESCE({column}, 'none') AS v, COUNT(*) AS n "  # noqa: S608
+            f"FROM {table} GROUP BY v"
+        ).fetchall()
+        return {r["v"]: r["n"] for r in rows}
+
+    def llm_errors_since(self, since: str) -> list[tuple[str, str, int]]:
+        """(stage, error, count) of failed model calls since `since`. Errors are the client's
+        own text: error types and field locations, never model output or mail."""
+        rows = self.conn.execute(
+            "SELECT stage, error, COUNT(*) AS n FROM llm_calls "
+            "WHERE ok = 0 AND created_at >= ? GROUP BY stage, error ORDER BY n DESC, stage",
+            (since,),
+        ).fetchall()
+        return [(r["stage"], r["error"] or "", r["n"]) for r in rows]
+
+    def llm_calls_since(self, since: str) -> list[LLMCallRecord]:
+        rows = self.conn.execute(
+            "SELECT * FROM llm_calls WHERE created_at >= ? ORDER BY id", (since,)
+        ).fetchall()
+        return [
+            LLMCallRecord(
+                stage=r["stage"],
+                model=r["model"],
+                ok=bool(r["ok"]),
+                ref_id=r["ref_id"],
+                prompt_tokens=r["prompt_tokens"],
+                completion_tokens=r["completion_tokens"],
+                latency_ms=r["latency_ms"],
+                error=r["error"],
+                created_at=r["created_at"],
+                id=r["id"],
+            )
+            for r in rows
+        ]
+
+    def ended_drafts(self) -> list[EndedDraft]:
+        """Drafts a sent reply ended, with how much of their text survived."""
+        rows = self.conn.execute(
+            "SELECT id, status, sent_overlap, model, prompt, "
+            "COALESCE(updated_at, created_at) AS ended_at FROM drafts "
+            "WHERE sent_overlap IS NOT NULL AND status IN ('sent', 'abandoned') ORDER BY id"
+        ).fetchall()
+        return [
+            EndedDraft(
+                r["id"],
+                r["status"],
+                float(r["sent_overlap"]),
+                r["model"],
+                r["prompt"],
+                r["ended_at"],
+            )
+            for r in rows
+        ]
+
+    def task_outcomes(self) -> list[TaskOutcome]:
+        """Every task with when it was created and how it closed, and the extraction model and
+        prompt that made it (read from the tool's own record in triage_json)."""
+        rows = self.conn.execute(
+            """
+            SELECT t.id, t.status, t.closed_via, t.closed_at, t.created_at,
+                   CASE WHEN json_valid(m.triage_json)
+                        THEN json_extract(m.triage_json, '$.extract.model') END AS model,
+                   CASE WHEN json_valid(m.triage_json)
+                        THEN json_extract(m.triage_json, '$.extract.prompt') END AS prompt
+            FROM tasks t JOIN messages m ON m.id = t.source_message_id
+            ORDER BY t.id
+            """
+        ).fetchall()
+        return [
+            TaskOutcome(
+                r["id"],
+                r["status"],
+                r["closed_via"],
+                r["closed_at"],
+                r["created_at"],
+                r["model"],
+                r["prompt"],
+            )
+            for r in rows
+        ]
+
+    def reopened_resolutions(self) -> list[tuple[str, str | None, str | None]]:
+        """(reopened_at, model, prompt) for each automatic closure you reopened."""
+        rows = self.conn.execute(
+            "SELECT reopened_at, model, prompt FROM resolutions WHERE reopened_at IS NOT NULL "
+            "ORDER BY reopened_at"
+        ).fetchall()
+        return [(r["reopened_at"], r["model"], r["prompt"]) for r in rows]
+
+    def own_addresses(self) -> set[str]:
+        """Sender addresses of your own sent mail, lower case: who you are in this mailbox."""
+        rows = self.conn.execute(
+            "SELECT DISTINCT sender FROM messages WHERE direction = 'out' AND sender IS NOT NULL"
+        ).fetchall()
+        found: set[str] = set()
+        for r in rows:
+            addr = _addr(r["sender"])
+            if addr is not None and addr.address:
+                found.add(addr.address.lower())
+        return found
+
+    def hit_click_counts(self) -> tuple[int, int, int]:
+        """(hits, hits cited by a draft, hits clicked on the review page)."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(used), 0) AS used, "
+            "COUNT(clicked_at) AS clicked FROM research_hits"
+        ).fetchone()
+        return int(row["n"]), int(row["used"]), int(row["clicked"])
+
+
+@dataclass(frozen=True, slots=True)
+class EndedDraft:
+    id: int
+    status: DraftStatus
+    overlap: float
+    model: str
+    prompt: str | None
+    ended_at: str
+
+
+@dataclass(frozen=True, slots=True)
+class TaskOutcome:
+    id: int
+    status: TaskStatus
+    closed_via: ClosedVia | None
+    closed_at: str | None
+    created_at: str
+    model: str | None  # extraction model and prompt, from triage_json
+    prompt: str | None
+
+
+# Columns count_by() may group on: fixed names, so its SQL is constant text.
+_COUNTABLE = frozenset(
+    {
+        ("messages", "triage_status"),
+        ("messages", "resolve_status"),
+        ("tasks", "status"),
+        ("tasks", "research_status"),
+        ("drafts", "status"),
+    }
+)
 
 
 def _sql_list(values: Iterable[str]) -> str:

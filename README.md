@@ -28,6 +28,10 @@ work machine (docs/DEPLOY.md, step 10).
   until `ASSISTANT_RESEARCH_SOURCES` lists sources; `chat` adds `Chat.Read` and
   `ChannelMessage.Read.All`, and `file` adds
   `Files.Read.All`. Search hits are untrusted data, delimited like mail.
+- Phase 5a's review page (`assistant web`) listens on 127.0.0.1 only and refuses any other
+  `Host` (DNS rebinding). Every action is a POST that needs a same-origin `Origin` header and a
+  form token tied to the session cookie; GET changes nothing. Pages run no script, escape all
+  mail text, follow only https links from mail and search, and can't be framed or cached.
 
 ## Setup
 
@@ -197,8 +201,9 @@ How Phase 3 works (`pipeline/draft.py`, `graph/drafts.py`):
 - When a draft goes out, check-off (Phase 2) matches it in Sent Items by its immutable id or
   its text and marks it `sent`.
 
-**Sharing output with Claude Code.** `sync`, `run`, `eval run`, `eval rate --summary` and
-`dismiss --before` print counts, ids and metrics only, never mail content. `tasks`, `eval label` and `eval rate`
+**Sharing output with Claude Code.** `sync`, `run`, `eval run`, `eval rate --summary`,
+`dismiss --before` and the review page's `/api/summary` give counts, ids and metrics only,
+never mail content. The review page's task and comparison pages show mail. `tasks`, `eval label` and `eval rate`
 (while rating) show subjects, names, bodies, draft text and resolver notes, and `done`,
 `dismiss`, `reopen` and `redraft` echo the task title: don't paste them anywhere.
 
@@ -206,6 +211,42 @@ How Phase 3 works (`pipeline/draft.py`, `graph/drafts.py`):
 so any first-attempt failure counts. Its 20 runs cycle through five different inputs per stage
 (one of them a prompt-injection attempt), at each stage's real temperature. It exits non-zero
 on any failure. Calls are recorded in `llm_calls` unless you pass `--no-record`.
+
+Phase 5a, the review page:
+
+```sh
+uv run assistant web                     # http://127.0.0.1:8765/ until Ctrl+C (ASSISTANT_WEB_PORT)
+uv run assistant web --port 8790         # another port, still 127.0.0.1 only
+curl -s http://127.0.0.1:8765/api/summary   # counts and metrics only, as JSON
+```
+
+- **Tasks** lists open tasks by day: requester, subject, age, stale flag, status and draft
+  state (including "waiting on your edited draft"). `?all=1` adds done and dismissed ones.
+- **A task** shows the thread, the draft with its open questions, the research sources, an
+  Open in Outlook link, and Done, Dismiss, Reopen and Redraft. These do what the CLI commands
+  do (`src/assistant/actions.py`). A warning appears when a draft to someone outside your mail
+  domain used research hits.
+- **Rating:** five buttons under the draft rate it 1-5 in one click, blind (no model or
+  prompt shown). Scores go to `data/evalset/draft_ratings.jsonl`, the same file and metric as
+  `eval rate`. A task with an unrated research pair links to a blind A/B page whose scores go
+  to `research_ratings.jsonl`, as with `eval research`. Pairs are still made with
+  `eval research --generate N`.
+- **Signals from normal use**, with no extra clicks: check-off stores how much of each draft
+  survived in the sent reply (sent as is at 90% or more, lightly edited at 50 to 90%,
+  rewritten below that, or not used); Dismiss counts as a task that should not have been made
+  (`dismiss --before` does not); a reopen after check-off is a resolver error; a click on a
+  source is recorded.
+- **Eval** shows every target with its value, sample size and pass, fail or not measured;
+  draft quality from ratings and from sent drafts; research with versus without; and each by
+  week and by model and prompt. Triage and resolve come from the latest `eval run` report;
+  schema validity and seconds per call come from the last seven days of model calls.
+- **Health** shows the last sync, whether llama-server answers, queue depths, status counts
+  and model-call errors from the last 24 hours.
+- `/api/summary` returns the Health and Eval numbers as JSON: counts, ids, statuses, metrics,
+  model and prompt names and error types, never mail text. It is how Claude Code checks the
+  tool.
+- The page and `assistant run` share the database (WAL, 5 s busy timeout). Each request opens
+  its own connection and every write is one short transaction.
 
 ## Development
 

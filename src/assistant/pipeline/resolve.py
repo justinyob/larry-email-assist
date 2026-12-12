@@ -16,7 +16,10 @@ promise to act is `partial` (resolve.v2 prompt).
 
 Drafts (Phase 3) cover every reply task in a conversation through `draft_tasks`. A sent draft
 is matched by its immutable id or its text; a draft is abandoned only once no task it covers
-is still active, and tasks left without a live draft go back from drafted to open.
+is still active, and tasks left without a live draft go back from drafted to open. How much
+of a draft's text survived in the reply is stored with it (Phase 5a's sent-draft signal). A
+reply that is one of our drafts, sent after its tasks were closed by hand, is matched by id
+with no model call.
 
 Failure handling mirrors triage: llama-server down pauses the batch and leaves messages
 pending; invalid output after the client's retry marks the message `error` (retried with
@@ -30,7 +33,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
-from assistant.db.store import DraftRow, DraftStatus, MessageRow, Store, TaskRow, Verdict
+from assistant.db.store import DraftRow, DraftUpdate, MessageRow, Store, TaskRow, Verdict
 from assistant.llm.client import LLMCallFailed, LLMClient, LLMUnavailable
 from assistant.llm.schemas import RESOLVE, ResolveInput
 from assistant.mailbox import MEETING_KINDS
@@ -81,7 +84,7 @@ def draft_overlap(draft: str, sent: str) -> float:
 
 def draft_updates(
     drafts: Sequence[DraftRow], reply: MessageRow, verdict: Verdict
-) -> list[tuple[int, DraftStatus]]:
+) -> list[DraftUpdate]:
     """What happens to a task's live drafts when this reply went out.
 
     - Sent: the reply is the draft itself (an immutable id survives the move from Drafts to Sent
@@ -89,15 +92,26 @@ def draft_updates(
     - Abandoned: the reply closed the task without using the draft.
     - Otherwise the draft stays live for the work still owed.
     """
-    updates: list[tuple[int, DraftStatus]] = []
+    updates: list[DraftUpdate] = []
     for draft in drafts:
         same_item = draft.graph_draft_id is not None and draft.graph_draft_id == reply.id
         overlap = draft_overlap(draft.body_text, reply.text_for_model)
         if same_item or overlap >= DRAFT_OVERLAP_THRESHOLD:
-            updates.append((draft.id, "sent"))
+            updates.append(DraftUpdate(draft.id, "sent", overlap))
         elif verdict == "yes":
-            updates.append((draft.id, "abandoned"))
+            updates.append(DraftUpdate(draft.id, "abandoned", overlap))
     return updates
+
+
+def match_sent_draft(store: Store, reply: MessageRow) -> bool:
+    """If the reply is one of our drafts that is still live (its tasks were closed by hand, so
+    no verdict touched it), mark it sent with its overlap. No model call. True if marked."""
+    if reply.folder != "sentitems":
+        return False
+    draft = store.live_draft_by_graph_id(reply.id)
+    if draft is None:
+        return False
+    return store.mark_draft_sent(draft.id, draft_overlap(draft.body_text, reply.text_for_model))
 
 
 class ResolveProcessor:
@@ -113,6 +127,7 @@ class ResolveProcessor:
         needs_model: list[MessageRow] = []
         for reply in self._store.pending_resolve(limit):
             if skip_reason(reply) is not None or not self._store.resolve_candidates(reply):
+                match_sent_draft(self._store, reply)
                 self._store.finish_resolve(reply.id, "skipped")
                 result.checked += 1
                 result.skipped += 1
@@ -142,6 +157,7 @@ class ResolveProcessor:
         # may have closed a task since.
         tasks = self._store.resolve_candidates(reply)
         if not tasks:
+            match_sent_draft(self._store, reply)
             self._store.finish_resolve(reply.id, "skipped")
             result.checked += 1
             result.skipped += 1
@@ -156,6 +172,7 @@ class ResolveProcessor:
                     "resolve error for message %s task %d: %s", reply.id, task.id, exc.reason
                 )
                 return
+        match_sent_draft(self._store, reply)  # one not covering these tasks
         self._store.finish_resolve(reply.id, "done")
         result.checked += 1
 

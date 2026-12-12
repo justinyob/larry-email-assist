@@ -1,4 +1,4 @@
--- Assistant state. Schema version 5 (PRAGMA user_version); see MIGRATIONS in store.py.
+-- Assistant state. Schema version 6 (PRAGMA user_version); see MIGRATIONS in store.py.
 -- Every pipeline stage reads its work queue from a status column, so a crash resumes cleanly.
 -- Applied by store.apply_schema(); safe to run more than once.
 
@@ -58,8 +58,10 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at              TEXT NOT NULL,
   redraft_requested       INTEGER NOT NULL DEFAULT 0, -- v4: `assistant redraft` or
                                            -- `run --retry-errors` asked for a new draft
-  research_status         TEXT             -- v5, Phase 4: NULL not researched yet | done
+  research_status         TEXT,            -- v5, Phase 4: NULL not researched yet | done
                                            -- | skipped (no lookup needed) | error
+  closed_via              TEXT,            -- v6: reply | hand | bulk; NULL while active
+  closed_at               TEXT             -- v6: when it was closed; NULL while active
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_conv ON tasks(conversation_id, status);
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
@@ -87,7 +89,9 @@ CREATE TABLE IF NOT EXISTS drafts (
   updated_at           TEXT,
   prompt               TEXT,
   user_edited          INTEGER NOT NULL DEFAULT 0,
-  note                 TEXT                -- why it failed, was abandoned or did not refresh
+  note                 TEXT,               -- why it failed, was abandoned or did not refresh
+  sent_overlap         REAL                -- v6: share of the draft's words found, in order, in
+                                           -- the sent reply that ended it (sent or abandoned)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_drafts_graph_id ON drafts(graph_draft_id)
   WHERE graph_draft_id IS NOT NULL;
@@ -116,7 +120,8 @@ CREATE TABLE IF NOT EXISTS research_hits (
   author       TEXT,                       -- v5 columns from here
   hit_date     TEXT,
   query_text   TEXT,                       -- the planner's query that found it
-  body_text    TEXT                        -- full text, for the top two mail hits only
+  body_text    TEXT,                       -- full text, for the top two mail hits only
+  clicked_at   TEXT                        -- v6: first click on it from the review page
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_research_hits_source
   ON research_hits(task_id, source_type, source_id);

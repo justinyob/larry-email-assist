@@ -5,13 +5,17 @@ description = "Local email assistant: Microsoft 365 mail triage and reply drafts
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "fastapi>=0.168",
     "httpx>=0.28",
+    "jinja2>=3.1.6",
     "msal>=1.31",
     "msal-extensions>=1.2",
     "pydantic>=2.9",
     "pydantic-settings>=2.6",
     "python-dotenv>=1.0",
+    "python-multipart>=0.0.34",
     "typer>=0.15",
+    "uvicorn>=0.56",
 ]
 
 [project.optional-dependencies]
