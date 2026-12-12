@@ -38,4 +38,4 @@ content reaches a cloud model, so on that machine:
   mail), draft text, triage_json or llm_calls payloads. Show the query and ask before running it.
 - Never read logs, the token cache or .env, and never copy real mail into tests/fixtures/.
 - Never sign in to the tool with any account but the mailbox owner's (`whoami` shows who).
-- Current state and open items: docs/HANDOFF.md.
+- Current state, decisions and risks: docs/PLAN.md, "Running on the work machine".
